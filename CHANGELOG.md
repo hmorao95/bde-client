@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Code moved to the standard wrapper layout (`cli.py`, `client.py`,
+  `exceptions.py`, `models.py`): the Fire CLI (`BdECLI`, `main`, `cli`) moved
+  from `__main__.py` to `cli.py`, and `__main__.py` now only runs `cli`; the
+  console script now targets `bde.cli:cli`. Public imports from `bde` are
+  unchanged.
+
 ## [0.1.0] - 2026-12-11
 
 ### Added

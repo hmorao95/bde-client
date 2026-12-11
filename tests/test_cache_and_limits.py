@@ -10,7 +10,7 @@ from wrapkit.cache import DEFAULT_CACHE_DIR
 from wrapkit.http import RateLimitError
 
 from bde import BdEClient
-from bde.__main__ import main
+from bde.cli import main
 from bde.client import DEFAULT_CACHE_TTL, RATE_LIMIT
 from tests.conftest import EURIBOR_1Y, EURIBOR_3M, add_route
 

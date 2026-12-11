@@ -74,7 +74,7 @@ RETRY_POLICY = RetryPolicy()
 TIDY_DIMS = ("series_code", "description")
 
 # The package logger. As a library it only emits records; its NullHandler keeps
-# them silent until an application (or the CLI, see ``bde.__main__``) attaches
+# them silent until an application (or the CLI, see ``bde.cli``) attaches
 # a handler, e.g. ``logging.getLogger("bde").setLevel("DEBUG")``. The service
 # is public and keyless, so there is nothing to redact.
 _log = package_logger("bde")

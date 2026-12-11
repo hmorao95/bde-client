@@ -23,9 +23,11 @@ Layout:
   - `models.py`: frozen dataclasses `LatestValue`, `SeriesInfo` and the
     service-date parser `api_date`.
   - `exceptions.py`: `BdEError` and its subclasses.
-  - `__main__.py`: the Fire CLI (`BdECLI`; `main`, which returns the command's
-    value for callers and tests; `cli`, the console-script entry point, which
-    returns `None` so a successful command exits 0); also enables `python -m bde`.
+  - `cli.py`: the Fire CLI (`BdECLI`; `main`, which returns the command's
+    value for callers and tests; `cli`, the console-script entry point
+    (`bde = "bde.cli:cli"`), which returns `None` so a successful command
+    exits 0).
+  - `__main__.py`: only imports `cli` and runs it, for `python -m bde`.
   - `__init__.py`: re-exports the public API; `py.typed` marks it typed.
 - `tests/`: network-mocked pytest suite; `tests/fixtures/` holds real answers
   of the service recorded on 2026-12-11 (compact JSON, content unchanged).
@@ -145,7 +147,7 @@ Spanish words from the API that codespell mistakes for typos go in
   `lista` (the exact `listaSeries` query); unregistered URLs fail the test.
 - A test that needs another answer edits a `load()`ed fixture in memory; to
   add a fixture, record a small real answer and store it compactly.
-- CLI tests drive `bde.__main__.main([...])` with an argv list.
+- CLI tests drive `bde.cli.main([...])` with an argv list.
 - The autouse fixtures patch wrapkit's sleeps, reset the shared throttle and
   point the home directory (and so the default cache) at a temporary folder.
 - Add tests for every new behavior; keep coverage healthy.

@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 import responses
 
-from bde.__main__ import _codes, _lookback_days, cli, main
+from bde.cli import _codes, _lookback_days, cli, main
 from tests.conftest import (
     DEBT,
     DEFICIT,
