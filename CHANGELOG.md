@@ -29,7 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `wrapkit.io.write_frame`.
 - `update_csv()` (incremental, with a revision look-back) and
   `new_observations()`.
-- On-disk cache (`~/.cache/bde`, six hours), retries with backoff, and a
+- Optional on-disk cache (off by default; six hours), retries with backoff, and a
   one-request-per-second throttle (`RATE_LIMIT`; no published limit).
 - `BdEError`, `BdEHTTPError` and `SeriesNotFoundError`.
 - The `bde` command line (python-fire): `latest`, `metadata`, `observations`,

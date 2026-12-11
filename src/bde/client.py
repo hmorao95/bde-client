@@ -16,7 +16,7 @@ from urllib.parse import urlencode, urlsplit
 
 import pandas as pd
 import requests
-from wrapkit.cache import DEFAULT_CACHE_DIR, DiskCache, resolve_cache_dir
+from wrapkit.cache import DiskCache, resolve_cache_dir
 from wrapkit.frames import as_polars as _to_polars
 from wrapkit.frames import empty_tidy, period_end, period_start, tidy_frame
 from wrapkit.http import RateLimit, RetryPolicy, Throttle, get_with_retries
@@ -116,7 +116,7 @@ class BdEClient:
         timeout: float = DEFAULT_TIMEOUT,
         session: requests.Session | None = None,
         requests_per_second: float | None = None,
-        cache_dir: CacheDir = DEFAULT_CACHE_DIR,
+        cache_dir: CacheDir = None,
         cache_ttl: float = DEFAULT_CACHE_TTL,
     ) -> None:
         """Configure the client.
@@ -131,8 +131,9 @@ class BdEClient:
             requests_per_second: Request rate. ``None`` (default) or ``0``
                 means :data:`RATE_LIMIT`, one request per second; a slower rate
                 is allowed. Every client of the same host shares one budget.
-            cache_dir: Directory of the on-disk answer cache; by default
-                ``~/.cache/bde``. ``None`` or ``""`` turns the cache off.
+            cache_dir: Directory of an on-disk answer cache. Off by default
+                (``None``): every call asks the service. Pass a folder, or
+                :data:`wrapkit.cache.DEFAULT_CACHE_DIR` for ``~/.cache/bde``.
             cache_ttl: Seconds a cached answer stays fresh (six hours by
                 default); ``0`` always asks the service again.
 

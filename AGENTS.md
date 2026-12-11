@@ -111,9 +111,9 @@ Spanish words from the API that codespell mistakes for typos go in
   (`RATE_LIMIT`, one request per second, no published limit), UTF-8, error
   mapping, then cache store (successes only). Parameters go out as a list of
   pairs, so `requests` percent-encodes `#`, `%` and `,`.
-- **Cache**: `cache_dir` defaults to `~/.cache/bde` (wrapkit's
-  `DEFAULT_CACHE_DIR`), six-hour TTL. The BdE's legal notice allows personal
-  use; the cache stores answers unaltered, locally.
+- **Cache**: off by default (`cache_dir=None`, the owner's choice). A caller
+  opts in with a folder or wrapkit's `DEFAULT_CACHE_DIR` (`~/.cache/bde`);
+  six-hour TTL, answers stored unaltered. Keep the default off.
 - **Secrets**: none are needed today. If credentials are ever required, read
   them from environment variables; never commit, log or cache them.
 - **Line length**: formatter targets 88; `E501` allows up to 150.

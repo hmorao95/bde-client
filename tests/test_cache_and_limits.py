@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 import responses
+from wrapkit.cache import DEFAULT_CACHE_DIR
 from wrapkit.http import RateLimitError
 
 from bde import BdEClient
@@ -34,10 +35,21 @@ def test_cache_serves_repeat_requests(tmp_path, sleeps):
 
 
 @responses.activate
-def test_default_cache_is_under_home(tmp_path):
-    """By default the cache lives in ``~/.cache/bde``."""
+def test_no_cache_by_default(tmp_path):
+    """By default nothing is cached: every call asks the service."""
     add_route("favoritas", "favoritas_en")
-    BdEClient().get_latest([EURIBOR_1Y, EURIBOR_3M])
+    client = BdEClient()
+    client.get_latest([EURIBOR_1Y, EURIBOR_3M])
+    client.get_latest([EURIBOR_1Y, EURIBOR_3M])
+    assert len(responses.calls) == 2
+    assert not (Path.home() / ".cache" / "bde").exists()
+
+
+@responses.activate
+def test_default_cache_dir_is_under_home(tmp_path):
+    """``DEFAULT_CACHE_DIR`` opts in to ``~/.cache/bde``."""
+    add_route("favoritas", "favoritas_en")
+    BdEClient(cache_dir=DEFAULT_CACHE_DIR).get_latest([EURIBOR_1Y, EURIBOR_3M])
 
     assert list((Path.home() / ".cache" / "bde").glob("*.json"))
 
