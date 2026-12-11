@@ -1,0 +1,43 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-11
+
+### Added
+
+- `BdEClient`, a typed wrapper over the Banco de España statistics web service
+  (`https://app.bde.es/bierest/resources/srdatosapp`), in English or Spanish
+  (`lang="en"` or `"es"`), usable as a context manager.
+- `get_latest()` and `latest_frame()`: the latest value of each series
+  (`favoritas` request), as `LatestValue` models or a DataFrame.
+- `get_metadata()`: series metadata (`listaSeries`) as `SeriesInfo` models:
+  description, frequency, decimals, symbol, units, source, number of
+  observations, first and last period, the Information tab as a dict and the
+  links to the related PDF table and Excel file.
+- `get_observations()`: series in the tidy shape shared with the author's other
+  wrappers (`date`, `series_code`, `description`, `value`, `unit`), with
+  `rango` (default `MAX`), `start` / `end` bounds, `wide=True` and
+  `as_polars=True`. Daily series, for which the service refuses `MAX`, are
+  fetched one year per request. `get_series_raw()` returns the decoded answers.
+- `to_csv()`, `to_excel()` and `to_parquet()`, written through
+  `wrapkit.io.write_frame`.
+- `update_csv()` (incremental, with a revision look-back) and
+  `new_observations()`.
+- On-disk cache (`~/.cache/bde`, six hours), retries with backoff, and a
+  one-request-per-second throttle (`RATE_LIMIT`; no published limit).
+- `BdEError`, `BdEHTTPError` and `SeriesNotFoundError`.
+- The `bde` command line (python-fire): `latest`, `metadata`, `observations`,
+  `to-csv`, `to-excel`, `to-parquet`, `update-csv`, `new-observations`, with
+  `--lang`, `--log-level`, `--log-file`, `--requests-per-second`,
+  `--cache-dir` and `--no-cache`.
+- Network-free test suite on recorded real answers, Sphinx docs, CI, docs and
+  release-triggered publish workflows.
+
+[Unreleased]: https://github.com/hmorao95/bde-client/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/hmorao95/bde-client/releases/tag/v0.1.0
