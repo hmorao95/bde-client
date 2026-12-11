@@ -27,8 +27,8 @@ series with their metadata and observations over a range. This wrapper:
   `rango=MAX` for them, so the client fetches them one year per request.
 - Exports to CSV, Excel or Parquet, and updates a CSV incrementally, picking up
   BdE revisions.
-- Caches answers on disk, retries transient failures and keeps to a polite
-  request rate.
+- Retries transient failures, keeps to a polite request rate and can cache
+  answers on disk (off by default).
 - English or Spanish descriptions (`lang="en"` or `"es"`).
 - Is fully typed (strict `mypy` and `ty`, PEP 561 `py.typed`).
 
@@ -169,10 +169,11 @@ look-back date, so a daily series is not re-read from its first year.
 
 ## Cache
 
-Answers are cached on disk in `~/.cache/bde` for six hours
-(`cache_ttl=6 * 3600`), so a repeated request is not sent again. Only
-successful answers are stored. Turn it off with `cache_dir=None` (CLI
-`--no-cache`), or put it elsewhere with `cache_dir="..."` (CLI `--cache-dir`).
+There is no cache by default: every call asks the service, so you always get
+the BdE's current data. To keep answers on disk for six hours
+(`cache_ttl=6 * 3600`), pass a folder with `cache_dir="..."` (CLI
+`--cache-dir`), or `cache_dir=wrapkit.cache.DEFAULT_CACHE_DIR` for
+`~/.cache/bde`. Only successful answers are stored, unaltered.
 
 ## Request limits
 
@@ -221,8 +222,8 @@ bde to-parquet euribor.parquet D_1NBAF472
 bde update-csv rates.csv D_1NBAF472 D_DNBAD172
 bde new-observations rates.csv
 
-# Spanish text, no cache, progress on stderr and a full debug log
-bde --lang es --no-cache latest D_1NBAF472 --log-level info --log-file bde.log
+# Spanish text, progress on stderr and a full debug log
+bde --lang es latest D_1NBAF472 --log-level info --log-file bde.log
 ```
 
 An unknown code, a service error or an invalid argument prints a one-line

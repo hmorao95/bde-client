@@ -177,12 +177,23 @@ def test_cache_dir_flag(tmp_path):
 
 
 @responses.activate
-def test_default_cache(tmp_path):
-    """Without cache flags, the default cache directory is used."""
+def test_no_cache_by_default(tmp_path):
+    """Without ``--cache-dir``, every command asks the service."""
     add_route("favoritas", "favoritas_en")
     main(["latest", EURIBOR_1Y, EURIBOR_3M])
     main(["latest", EURIBOR_1Y, EURIBOR_3M])
-    assert len(responses.calls) == 1
+    assert len(responses.calls) == 2
+
+
+@responses.activate
+def test_no_cache_wins_over_cache_dir(tmp_path):
+    """``--no-cache`` turns off a ``--cache-dir`` given with it."""
+    add_route("favoritas", "favoritas_en")
+    cache = tmp_path / "cache"
+    for _ in range(2):
+        main(["--cache-dir", str(cache), "--no-cache", "latest", EURIBOR_1Y])
+    assert len(responses.calls) == 2
+    assert not cache.exists()
 
 
 @responses.activate

@@ -37,7 +37,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 import requests
-from wrapkit.cache import DEFAULT_CACHE_DIR
 from wrapkit.cli import as_text, run
 from wrapkit.log import configure_logging, package_logger
 
@@ -120,8 +119,8 @@ class BdECLI:
             log_file: Append a full DEBUG log with timestamps to this file.
             requests_per_second: Request rate; default one per second, the
                 most allowed. A slower rate is fine; a faster one is an error.
-            cache_dir: Cache directory (default ``~/.cache/bde``).
-            no_cache: Do not read or write the on-disk cache.
+            cache_dir: Cache answers in this directory (off by default).
+            no_cache: Do not use a cache, even with ``--cache-dir``.
         """
         configure_logging(
             _log, log_level, str(log_file) if log_file else None, flag=_CLI_HANDLER_FLAG
@@ -138,10 +137,8 @@ class BdECLI:
         Returns:
             A new :class:`BdEClient`.
         """
-        cache_dir: CacheDir = DEFAULT_CACHE_DIR
-        if self._no_cache:
-            cache_dir = None
-        elif self._cache_dir:
+        cache_dir: CacheDir = None
+        if self._cache_dir and not self._no_cache:
             cache_dir = str(self._cache_dir)
         return BdEClient(
             lang=self._lang,

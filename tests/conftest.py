@@ -114,8 +114,8 @@ def client() -> Iterator[BdEClient]:
 def _home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Point the home directory at a temporary folder.
 
-    The default cache lives in ``~/.cache/bde``; a test that builds a client
-    with the default must not touch the real home directory.
+    ``DEFAULT_CACHE_DIR`` means ``~/.cache/bde``; a test that opts in to it
+    must not touch the real home directory.
     """
     home = tmp_path / "home"
     home.mkdir()
