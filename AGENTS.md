@@ -1,0 +1,187 @@
+# Agent guide
+
+Instructions for AI coding agents working in this repository. Human contributors
+may find it useful too.
+
+## What this is
+
+`bde-client` (import name `bde`, command `bde`) is a small, typed Python wrapper
+around the Banco de España (BdE) statistics web service
+(`https://app.bde.es/bierest/resources/srdatosapp`, documented at
+<https://www.bde.es/webbe/en/estadisticas/recursos/api-estadisticas-bde.html>).
+It has two requests: `favoritas` (latest values) and `listaSeries` (series with
+metadata and observations over a `rango`). The client returns typed models and
+the tidy long DataFrame shared with the author's other wrappers, with date
+bounds, a wide pivot, CSV/Excel/Parquet export, incremental updates, an
+on-disk cache and a python-fire CLI.
+
+Layout:
+
+- `src/bde/`: the package.
+  - `client.py`: `BdEClient`, the whole HTTP and data layer, plus the tidy,
+    filtering and incremental helpers.
+  - `models.py`: frozen dataclasses `LatestValue`, `SeriesInfo` and the
+    service-date parser `api_date`.
+  - `exceptions.py`: `BdEError` and its subclasses.
+  - `__main__.py`: the Fire CLI (`BdECLI`; `main`, which returns the command's
+    value for callers and tests; `cli`, the console-script entry point, which
+    returns `None` so a successful command exits 0); also enables `python -m bde`.
+  - `__init__.py`: re-exports the public API; `py.typed` marks it typed.
+- `tests/`: network-mocked pytest suite; `tests/fixtures/` holds real answers
+  of the service recorded on 2026-12-11 (compact JSON, content unchanged).
+- `docs/`: the Sphinx site (built in CI, not deployed).
+- `examples/`: runnable examples (they call the live service).
+
+Shared plumbing comes from [`wrapkit`](https://github.com/hmorao95/wrapkit),
+from PyPI (`wrapkit>=0.4.1,<0.5` in `pyproject.toml`): the package logger and
+CLI logging, the CLI runner (`wrapkit.cli.run`, which returns the command's
+value) and `as_text`, the disk cache, retries and the throttle, the tidy
+shape's column order/dtypes/sort, period bounds (`period_start`/`period_end`),
+polars conversion, the incremental helpers (`read_existing`, `select_new`,
+`upsert`) and every file write (`wrapkit.io.write_frame`; write files only
+through it). Fix shared bugs there, release it to PyPI, then raise the bound
+here. These stay here: request building, the daily `MAX` year loop, response
+parsing, the tidy `date` rule and the inclusive full-date `end` bound.
+
+## Setup
+
+Managed with [uv](https://docs.astral.sh/uv/). One command:
+
+```bash
+uv sync
+```
+
+`.python-version` pins the local environment to Python 3.12, the minimum
+supported version. CI sets `UV_PYTHON` for each job (3.12 for the checks,
+3.12 and 3.13 for the tests). Keep that variable.
+
+On Windows, deep checkout paths break mypy and deptry ("filename too long"):
+run `git config core.longpaths true`, and if needed point uv at a short
+environment path with `UV_PROJECT_ENVIRONMENT`.
+
+Run anything through `uv run`:
+
+```bash
+uv run bde latest D_1NBAF472
+uv run python -m bde --help
+```
+
+The service is public: no API key or other secret is needed, for live use or
+for the tests.
+
+## Quality gate (must pass before every commit)
+
+CI runs exactly these; run them locally first:
+
+```bash
+uv run ruff check .
+uv run ruff format --check .
+uv run codespell src tests docs README.md CHANGELOG.md
+uv run deptry src
+uv run interrogate -c pyproject.toml src tests         # docstring coverage >= 95%
+uv run mypy                                             # strict
+uv run ty check
+uv run pytest                                           # also checks pyproject == CITATION == README
+uv run --group docs sphinx-build -W --keep-going -b html docs docs/_build/html   # docs build, warnings are errors
+```
+
+`uv run pytest` also enforces test coverage >= 95% (`fail_under` in
+`[tool.coverage.report]`). The docs build runs in its own workflow
+(`.github/workflows/docs.yml`). `docs/usage.md` mirrors the README from "Usage"
+to "Errors": keep them in step when a feature changes.
+
+Do not weaken the gate to make it pass. Fix the code, or if a rule is genuinely
+wrong for a case, add a narrowly-scoped ignore with a comment explaining why.
+Spanish words from the API that codespell mistakes for typos go in
+`[tool.codespell] ignore-words-list`.
+
+## Conventions
+
+- **Docstrings**: Google style: a summary line, an explanatory paragraph where
+  useful, then `Args:` / `Returns:` / `Raises:`. `interrogate` and the ruff
+  `D`/`DOC` rules enforce this. Comment non-obvious lines.
+- **Typing**: `mypy --strict` and `ty check` must pass; annotate everything.
+  `from __future__ import annotations` is on.
+- **Exceptions**: assign the message to a `msg` variable, then `raise` (ruff
+  `EM`). Package errors derive from `BdEError`; an unknown code is
+  `SeriesNotFoundError`, any other refused request `BdEHTTPError`; a malformed
+  success answer is a `ValueError`.
+- **HTTP**: every request goes through the single `BdEClient._get` choke point:
+  cache lookup, wrapkit's `get_with_retries` with the shared `Throttle`
+  (`RATE_LIMIT`, one request per second, no published limit), UTF-8, error
+  mapping, then cache store (successes only). Parameters go out as a list of
+  pairs, so `requests` percent-encodes `#`, `%` and `,`.
+- **Cache**: `cache_dir` defaults to `~/.cache/bde` (wrapkit's
+  `DEFAULT_CACHE_DIR`), six-hour TTL. The BdE's legal notice allows personal
+  use; the cache stores answers unaltered, locally.
+- **Secrets**: none are needed today. If credentials are ever required, read
+  them from environment variables; never commit, log or cache them.
+- **Line length**: formatter targets 88; `E501` allows up to 150.
+- **Imports**: fire is imported lazily (inside wrapkit's `run`) on purpose.
+
+## Service quirks (verified 2026-12-11)
+
+- Answers are gzip-encoded (`requests` decodes them). Validation errors are
+  HTTP 412 with JSON `{errNum, errMsgUsr, errMsgDebug}` (Spanish text, e.g.
+  "La serie X no existe", "El rango MAX no es correcto"); an empty `series` or
+  a wrongly cased `idioma` or `rango` (`EN`, `max`) gets an HTML page with HTTP 400.
+- `favoritas` answers HTTP 200 for unknown codes, with `{codigo, errNum: 404}`
+  entries next to the valid ones.
+- `listaSeries` refuses `MAX` for daily series and any year before a series'
+  first year or after the current one. A yearly daily answer also holds the
+  last business day of the previous year.
+- Dates are `YYYY-MM-DDT09:15:00Z` (08:15 in summer); monthly, quarterly and
+  annual dates are period starts. `fechas` and `valores` are newest first;
+  daily values are `null` on TARGET holidays.
+- `simbolo` may hold HTML entities (`M&euro;`); `informacion` titles are
+  language-dependent ("Units"/"Unidades"), the English observation count uses a
+  dot for thousands ("10.208") and some descriptions hold HTML links.
+- Codes are case-sensitive. There is no search or catalogue request.
+
+## Tests
+
+- Never hit the network. Register routes with `responses` through
+  `tests/conftest.py`'s `add_route` (which serves a fixture gzip-encoded) and
+  `lista` (the exact `listaSeries` query); unregistered URLs fail the test.
+- A test that needs another answer edits a `load()`ed fixture in memory; to
+  add a fixture, record a small real answer and store it compactly.
+- CLI tests drive `bde.__main__.main([...])` with an argv list.
+- The autouse fixtures patch wrapkit's sleeps, reset the shared throttle and
+  point the home directory (and so the default cache) at a temporary folder.
+- Add tests for every new behavior; keep coverage healthy.
+
+## Dependencies
+
+- Add runtime deps with `uv add <pkg>`; dev/typing deps go in the `dev`/`typing`
+  groups in `pyproject.toml`.
+- A dependency used only at runtime by pandas (e.g. `pyarrow`) must be added to
+  `[tool.deptry.per_rule_ignores] DEP002`, since it is not imported directly.
+
+## Citation and data terms
+
+Keep `CITATION.cff` and the README citation in step with each release (the
+author e-mail is the GitHub no-reply address), and keep the README "Data and
+terms" section true: the MIT License covers the code only, the BdE's
+conditions (faithful reproduction, the Banco de España cited as the source) are
+stated, and no data is shipped in the package (the sdist and wheel leave
+`tests/` out).
+
+## Git and releases
+
+- Work on a branch (`feature/…`, `fix/…`, `chore/…`), open a PR, and squash-merge
+  once CI is green. Reference issues with `Closes #N`.
+- **Commit as the repo owner.** Do not skip hooks or bypass signing.
+- **Releasing** (SemVer): after merging to `main`,
+  1. move the `[Unreleased]` changelog items under a new `## [X.Y.Z] - <date>`
+     section and update the compare links at the bottom;
+  2. bump the version in **`pyproject.toml`**, **`CITATION.cff`** (`version` and
+     `date-released`), **`src/bde/__init__.py`** (`__version__`), the README
+     citation line, and **`uv.lock`** (`uv lock`);
+  3. commit, push, wait for CI;
+  4. `git tag -a vX.Y.Z` and `gh release create vX.Y.Z`.
+- Releases publish to PyPI as `bde-client`: publishing a GitHub release runs
+  `.github/workflows/publish.yml` (there is no manual trigger), which checks
+  that the tag, `pyproject`, `CITATION` and `__version__` agree, then runs
+  `uv build` and `uv publish` through PyPI Trusted Publishing (needs the
+  Trusted Publisher and the `pypi` environment). Actions are pinned to commit
+  SHAs; Dependabot keeps them current.

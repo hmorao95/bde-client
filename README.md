@@ -1,0 +1,307 @@
+# bde-client
+
+[![Tests](https://github.com/hmorao95/bde-client/actions/workflows/ci.yml/badge.svg)](https://github.com/hmorao95/bde-client/actions/workflows/ci.yml)
+[![Python](https://img.shields.io/badge/python-3.12%2B-blue.svg)](https://www.python.org/downloads/)
+[![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
+[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+[![Checked with mypy](https://img.shields.io/badge/mypy-checked-2a6db2.svg)](https://mypy-lang.org/)
+[![pre-commit](https://img.shields.io/badge/pre--commit-enabled-brightgreen?logo=pre-commit)](https://github.com/pre-commit/pre-commit)
+![Keep a Changelog](https://img.shields.io/badge/changelog-Keep%20a%20Changelog-orange.svg)
+![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)
+
+A typed Python wrapper around the Banco de España (BdE)
+[statistics web service](https://www.bde.es/webbe/en/estadisticas/recursos/api-estadisticas-bde.html).
+
+The BdE publishes its statistical series (interest rates, balance of payments,
+public debt and deficit, financial accounts and many more) through a small JSON
+web service with two requests: the latest value of some series, and a list of
+series with their metadata and observations over a range. This wrapper:
+
+- Fetches the latest values (`get_latest`, `latest_frame`), series metadata
+  (`get_metadata`: description, frequency, units, source, coverage, links to
+  the related tables) and full series (`get_observations`).
+- Returns the tidy long shape shared with the author's other API wrappers:
+  `date` (the day for daily series, the first day of the period otherwise),
+  `series_code`, `description`, `value` and `unit`, or a wide pivot.
+- Gets the **full history of daily series** too: the service refuses
+  `rango=MAX` for them, so the client fetches them one year per request.
+- Exports to CSV, Excel or Parquet, and updates a CSV incrementally, picking up
+  BdE revisions.
+- Caches answers on disk, retries transient failures and keeps to a polite
+  request rate.
+- English or Spanish descriptions (`lang="en"` or `"es"`).
+- Is fully typed (strict `mypy` and `ty`, PEP 561 `py.typed`).
+
+No API key required; the data is public.
+
+## Installation
+
+Python 3.12 or newer is required.
+
+```bash
+uv add bde-client
+# or
+pip install bde-client
+```
+
+Try it: the latest one-year Euribor, then its full history as a CSV.
+
+```bash
+bde latest D_1NBAF472
+bde to-csv euribor.csv D_1NBAF472
+```
+
+## Usage
+
+```python
+from bde import BdEClient
+
+# Use as a context manager so the HTTP session is closed for you.
+with BdEClient(lang="en") as client:
+    # Latest value of each series (date, value, symbol, trend).
+    client.get_latest(["D_1NBAF472", "D_DNBAD172"])
+    client.latest_frame("D_1NBAF472,D_DNBAD172")  # the same, as a DataFrame
+
+    # Metadata: description, frequency, units, source, coverage, links.
+    info = client.get_metadata("D_1NBAF472")[0]
+    info.units, info.n_observations, info.first_date, info.links
+
+    # Full history in the tidy shape (date, series_code, description, value, unit).
+    client.get_observations("D_1NBAF472")
+
+    # Two quarterly series, 2024 only, one column per series.
+    client.get_observations(
+        ["DTNPDE2010_P0000P_PS_APU", "DTNSEC2010_S0000P_APU_SUMAMOVIL"],
+        rango="2024",
+        wide=True,
+    )
+
+    # A daily series since 2024 (fetched one year per request).
+    client.get_observations("D_DNBAD172", start="2024")
+
+    # One-liners to files.
+    client.to_csv("euribor.csv", "D_1NBAF472")
+    client.to_excel("euribor.xlsx", ["D_1NBAF472", "D_DNBAD172"], start="2020")
+    client.to_parquet("euribor.parquet", "D_1NBAF472")
+```
+
+What the options mean:
+
+- `codes` accepts one code (`"D_1NBAF472"`), a comma-separated string or a
+  list. Codes are case-sensitive. A `#` or `%` in a code is percent-encoded for
+  you (`%23`, `%25`), as the service requires.
+- `rango` is what the service is asked for: `"MAX"` (the default, the full
+  history), a four-digit year (`"2024"` or `2024`), or a period code. The
+  period codes depend on the series' frequency: daily `3M`, `12M`, `36M`;
+  monthly and quarterly `30M`, `60M`, `MAX`; annual `60M`, `MAX`. `None` asks
+  for the service's default, the shortest range for the frequency. The service
+  rejects a code that does not suit a series (an error naming it is raised).
+- `start` and `end` then trim the result: `start="2020"`, `end="2024-Q2"`,
+  `end="2024-06-15"`. A period (year, quarter, month) covers all of it, so
+  `end="2024"` keeps all of 2024; a full date is inclusive. With `rango="MAX"`,
+  they also limit which years of a daily series are fetched.
+- `lang` selects the language of descriptions and metadata, `"en"` (default) or
+  `"es"`.
+
+### `rango="MAX"` and daily series
+
+The default asks for the full history of every series in one request. The
+service refuses `MAX` for daily series ("El rango MAX no es correcto"). When it
+does, the client looks up the frequencies with one latest-value request, asks
+again with `MAX` for the non-daily series, and fetches each daily series one
+calendar year per request, from its first year (or `start`) to its latest (or
+`end`). The 3-month Euribor (`D_DNBAD172`, since December 1998) takes about 30
+requests for its whole history (one per year since 1998), so about half a minute at the default rate;
+pass `start` to fetch less. Each yearly answer also holds the last business day
+of the year before; it is kept once.
+
+## Tidy output
+
+`get_observations()` returns one row per series and date:
+
+| Column | Content |
+|---|---|
+| `date` | `datetime64[ns]`: the day for daily series; the first day of the month, quarter or year otherwise (the service already dates periods by their start) |
+| `series_code` | The BdE series code (string) |
+| `description` | The series' description (string, in the client's language) |
+| `value` | `float64`; `NaN` where the service has no value (for daily series, TARGET holidays) |
+| `unit` | The series' "Units" metadata (for example `Rate`, `Millions of euros`; Spanish `Porcentaje`), or its symbol (`%`, `M€`) when that is missing |
+
+Rows are sorted by `series_code`, then `date`. `wide=True` gives `date` plus
+one column per series code. `as_polars=True` returns a `polars.DataFrame`
+(install the `polars` extra: `pip install "bde-client[polars]"`).
+
+## Finding series codes
+
+The service has **no search or catalogue request**: you need to know the codes.
+They appear in the BdE's [BIEST](https://app.bde.es/bie_www/) statistics tool
+and in the CSV and Excel files behind the BdE's published statistical tables.
+`get_metadata()` returns, in `links`, the PDF table and Excel file each series
+belongs to, which list related series. This client does not read those files:
+the API documentation does not describe them.
+
+## Incremental updates
+
+`update_csv()` keeps a tidy CSV current. The first run writes the full history;
+later runs re-check, per series, the observations from `lookback_days` (730,
+two years, by default) before the last stored date, append new dates and
+overwrite values the BdE has revised. Older history is kept as stored; series
+not yet in the file are added in full; if nothing changed, the file is not
+touched.
+
+```python
+client = BdEClient()
+client.update_csv("rates.csv", ["D_1NBAF472", "D_DNBAD172"])  # first run
+changed = client.update_csv("rates.csv")  # later: the rows added or revised
+```
+
+`new_observations(existing)` returns only the rows newer than each series' last
+date in `existing` (a tidy DataFrame or a CSV written by this library), without
+looking for revisions:
+
+```python
+have = my_store.load()  # a tidy DataFrame
+missing = client.new_observations(have)
+```
+
+When every series is already stored, the fetch starts at the earliest
+look-back date, so a daily series is not re-read from its first year.
+
+## Cache
+
+Answers are cached on disk in `~/.cache/bde` for six hours
+(`cache_ttl=6 * 3600`), so a repeated request is not sent again. Only
+successful answers are stored. Turn it off with `cache_dir=None` (CLI
+`--no-cache`), or put it elsewhere with `cache_dir="..."` (CLI `--cache-dir`).
+
+## Request limits
+
+The BdE publishes no request limit: the API page (read 11 December 2026) names
+none. This client therefore sends at most **one request per second**
+(`bde.client.RATE_LIMIT`). Every request waits its turn, retries included;
+cache hits do not. All clients in one Python process share the budget;
+separate processes are not coordinated.
+
+Failed requests (HTTP 429 and 5xx, dropped connections) are retried up to four
+times with a growing pause; a numeric `Retry-After` is waited out in full, up
+to two minutes.
+
+To go slower, pass a lower rate; asking for more than one per second raises
+`wrapkit.http.RateLimitError` (a `ValueError`), and `None` or `0` means the
+default:
+
+```python
+BdEClient(requests_per_second=0.5)  # one request every 2 s
+```
+
+## Command line
+
+The CLI is generated from the library with
+[python-fire](https://github.com/google/python-fire). Run `bde --help` to see
+every subcommand (`python -m bde` works too; inside a uv project, prefix with
+`uv run`).
+
+```bash
+# Latest values, as CSV
+bde latest D_1NBAF472 D_DNBAD172
+
+# Metadata: description (frequency; units; observations, coverage)
+bde metadata D_1NBAF472
+
+# Observations to stdout as CSV, with a range, bounds or a wide pivot
+bde observations D_1NBAF472 --start 2020
+bde observations DTNPDE2010_P0000P_PS_APU DTNSEC2010_S0000P_APU_SUMAMOVIL --rango 2024 --wide
+
+# Files (path first, then the codes)
+bde to-csv euribor.csv D_1NBAF472 D_DNBAD172 --start 2024
+bde to-excel euribor.xlsx D_1NBAF472
+bde to-parquet euribor.parquet D_1NBAF472
+
+# Incremental updates
+bde update-csv rates.csv D_1NBAF472 D_DNBAD172
+bde new-observations rates.csv
+
+# Spanish text, no cache, progress on stderr and a full debug log
+bde --lang es --no-cache latest D_1NBAF472 --log-level info --log-file bde.log
+```
+
+An unknown code, a service error or an invalid argument prints a one-line
+`Error: ...` message and exits with status 1; the traceback goes to the log.
+
+## Logging
+
+The library logs to the `bde` logger and stays silent until you attach a
+handler: each request (its query, HTTP status and time), cache hits and each
+series parsed at `DEBUG`, one summary per fetch, export or update at `INFO`.
+
+```python
+import logging
+
+logging.basicConfig(format="%(asctime)s %(name)s %(levelname)s %(message)s")
+logging.getLogger("bde").setLevel(logging.INFO)
+```
+
+## Errors
+
+Every package error derives from `bde.BdEError`. An unknown series code raises
+`bde.SeriesNotFoundError` (with the codes in `.codes`); any other refused
+request raises `bde.BdEHTTPError` (with `status_code`, `url` and the service's
+message in `detail`).
+
+## Documentation
+
+A Sphinx site (installation, usage guide, API reference, glossary and
+changelog) lives in `docs/`. Build it with
+`uv run --group docs sphinx-build docs docs/_build/html`, then open
+`docs/_build/html/index.html`. CI builds it on every push and pull request,
+with warnings as errors, and keeps the HTML as a `docs-html` artifact; it is
+not deployed.
+
+## Development
+
+See AGENTS.md for the conventions and the full quality gate, which CI runs on
+every push and pull request:
+
+```bash
+uv sync                                                 # .venv with the dev + typing groups
+uv run ruff check .                                     # lint
+uv run ruff format --check .                            # formatting
+uv run codespell src tests docs README.md CHANGELOG.md  # spelling
+uv run deptry src                                       # dependency hygiene
+uv run interrogate -c pyproject.toml src tests          # docstring coverage >= 95%
+uv run mypy                                             # strict type checking
+uv run ty check                                         # second type checker
+uv run pytest                                           # tests + coverage >= 95%
+uv run --group docs sphinx-build -W -b html docs docs/_build/html  # docs site
+```
+
+The tests never touch the network: they stub HTTP with
+[`responses`](https://github.com/getsentry/responses) and serve small real
+answers recorded from the service (`tests/fixtures`), gzip-encoded as the
+service sends them.
+
+In a clone, `uv sync` uses Python 3.12, set in `.python-version`.
+
+## Citation
+
+If you use this package, please cite it (see CITATION.cff):
+
+> Morão, H. (2026). *bde-client* (version 0.1.0). https://github.com/hmorao95/bde-client
+
+Please also credit the underlying data source, the Banco de España.
+
+## Data and terms
+
+The MIT License covers this code only, not the data. The data come from the
+Banco de España. Its legal notice (<https://www.bde.es/wbe/en/pie/aviso-legal/>,
+read 11 December 2026) allows personal use of the information, and requires
+that any distribution or reproduction be faithful, without manipulating or
+altering the content, and always cite the Banco de España as the source; data
+used in calculations must also cite it clearly. Anyone who sells or transfers
+the information must say it is available free of charge. The BdE grants no
+general licence beyond these terms.
+
+For example: "Source: Banco de España". The package ships no data; the test
+fixtures are a few unaltered answers of the service, kept for the tests and
+left out of the published package. Not affiliated with or endorsed by the
+Banco de España.
