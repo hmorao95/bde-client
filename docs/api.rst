@@ -33,6 +33,6 @@ Exceptions
 Command line
 ------------
 
-.. autofunction:: bde.__main__.main
+.. autofunction:: bde.cli.main
 
-.. autofunction:: bde.__main__.cli
+.. autofunction:: bde.cli.cli
