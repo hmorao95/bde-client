@@ -14,6 +14,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from `__main__.py` to `cli.py`, and `__main__.py` now only runs `cli`; the
   console script now targets `bde.cli:cli`. Public imports from `bde` are
   unchanged.
+- Pre-commit hooks are pinned to commit SHAs, with ruff and codespell at the
+  versions in `uv.lock`. New hooks check `pyproject.toml`
+  (validate-pyproject), that `uv.lock` is current (uv-lock) and the GitHub
+  workflows (zizmor, actionlint, check-github-workflows). The codespell hook
+  now leaves out `tests/fixtures/`, as the `pyproject.toml` skip already did.
+- `.gitattributes` keeps line endings LF in the repository; `.editorconfig`
+  and a pull-request template are added.
+
+### Security
+
+- The workflows' `actions/checkout` steps no longer leave the job's GitHub
+  token in the checkout (`persist-credentials: false`); no job pushes.
+- Dependabot proposes only releases at least seven days old (`cooldown`);
+  security updates are not delayed.
 
 ## [0.1.0] - 2026-12-11
 
