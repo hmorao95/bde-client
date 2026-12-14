@@ -31,7 +31,7 @@ Layout:
   - `__init__.py`: re-exports the public API; `py.typed` marks it typed.
 - `tests/`: network-mocked pytest suite; `tests/fixtures/` holds real answers
   of the service recorded on 2026-12-11 (compact JSON, content unchanged).
-- `docs/`: the Sphinx site (built in CI, not deployed).
+- `docs/`: the Sphinx site (built in CI, published to GitHub Pages).
 - `examples/`: runnable examples (they call the live service).
 
 Shared plumbing comes from [`wrapkit`](https://github.com/hmorao95/wrapkit),
