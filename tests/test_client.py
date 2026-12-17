@@ -124,7 +124,7 @@ def test_get_latest(client):
     assert one_year.short_description == "One-year Euribor"
     assert one_year.frequency == "M"
     assert one_year.date == dt.date(2026, 11, 1)
-    assert one_year.value == pytest.approx(3.314)
+    assert one_year.value == pytest.approx(1.334)
     assert one_year.symbol == "%"
     assert one_year.trend == "+"
     assert one_year.decimals == 3
@@ -188,7 +188,7 @@ def test_gzip_answers_are_decoded(client):
     answer = responses.calls[0].response
     assert isinstance(answer, requests.Response)
     assert answer.headers["Content-Encoding"] == "gzip"
-    assert latest[0].value == pytest.approx(3.314)
+    assert latest[0].value == pytest.approx(1.334)
 
 
 @responses.activate
@@ -202,7 +202,7 @@ def test_accents_survive_gzip(client):
 
     assert info.description == "Euribor a un año"
     assert info.units == "Porcentaje"
-    assert "Asociación" in (info.source or "")
+    assert info.source == "Fuente de prueba (inventada)"
 
 
 @responses.activate
@@ -296,7 +296,7 @@ def test_get_metadata(client):
     assert info.n_observations == 134
     assert info.first_date == dt.date(1993, 1, 1)
     assert info.last_date == dt.date(2026, 4, 1)
-    assert info.source == "Bank of Spain"
+    assert info.source == "Test source (made up)"
     assert any(link.endswith(".xlsx") for link in info.links)
 
 
@@ -326,9 +326,9 @@ def test_observations_tidy_shape(client):
     assert len(frame) == 335
     first, last = frame.iloc[0], frame.iloc[-1]
     assert first["date"] == pd.Timestamp("1999-01-01")
-    assert first["value"] == pytest.approx(3.062)
+    assert first["value"] == pytest.approx(1.000)
     assert last["date"] == pd.Timestamp("2026-11-01")
-    assert last["value"] == pytest.approx(3.314)
+    assert last["value"] == pytest.approx(1.334)
     assert last["description"] == "One-year Euribor"
     assert last["unit"] == "Rate"
 
@@ -345,7 +345,7 @@ def test_observations_quarterly_dates_are_quarter_starts(client):
         "2024-07-01",
         "2024-10-01",
     ]
-    assert frame["value"].tolist() == [-5913.0, -6426.0, -11487.0, -9428.0]
+    assert frame["value"].tolist() == [-760.0, -750.0, -740.0, -730.0]
     assert set(frame["unit"]) == {"Millions of euros"}
 
 
@@ -509,7 +509,7 @@ def test_wide(client):
 
     assert frame.columns.tolist() == ["date", DEBT, DEFICIT]
     assert len(frame) == 4
-    assert frame.loc[frame["date"] == "2024-10-01", DEBT].item() == pytest.approx(101.4)
+    assert frame.loc[frame["date"] == "2024-10-01", DEBT].item() == pytest.approx(61.9)
 
 
 @responses.activate

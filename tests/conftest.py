@@ -1,8 +1,9 @@
 """Shared pytest fixtures for the bde test-suite.
 
-The JSON files in ``tests/fixtures`` are real answers of the BdE web service,
-recorded on 2026-12-11 and stored compactly (the content is unchanged). The
-mocked routes serve them gzip-encoded, as the service does.
+The JSON files in ``tests/fixtures`` have the shape of the BdE web service's
+answers (series codes, labels and dates as recorded on 2026-12-11), but every
+value, statistic and source text is made up (see ``tests/fixtures/NOTICE.md``).
+The mocked routes serve them gzip-encoded, as the service does.
 """
 
 from __future__ import annotations

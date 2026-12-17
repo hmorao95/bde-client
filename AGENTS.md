@@ -29,8 +29,8 @@ Layout:
     exits 0).
   - `__main__.py`: only imports `cli` and runs it, for `python -m bde`.
   - `__init__.py`: re-exports the public API; `py.typed` marks it typed.
-- `tests/`: network-mocked pytest suite; `tests/fixtures/` holds real answers
-  of the service recorded on 2026-12-11 (compact JSON, content unchanged).
+- `tests/`: network-mocked pytest suite; `tests/fixtures/` holds answers in
+  the service's shape with made-up values (compact JSON; see its `NOTICE.md`).
 - `docs/`: the Sphinx site (built in CI, published to GitHub Pages).
 - `examples/`: runnable examples (they call the live service).
 
@@ -154,8 +154,11 @@ versions in `uv.lock` if it moved them past those.
 - Never hit the network. Register routes with `responses` through
   `tests/conftest.py`'s `add_route` (which serves a fixture gzip-encoded) and
   `lista` (the exact `listaSeries` query); unregistered URLs fail the test.
-- A test that needs another answer edits a `load()`ed fixture in memory; to
-  add a fixture, record a small real answer and store it compactly.
+- A test that needs another answer edits a `load()`ed fixture in memory. To
+  add a fixture, record a small answer for its shape, then replace every value,
+  first/last/min/max statistic and Source/Notes text with made-up ones before
+  committing it. Never commit real values: many series are third-party data
+  (Euribor, for example) that the BdE's terms do not cover.
 - CLI tests drive `bde.cli.main([...])` with an argv list.
 - The autouse fixtures patch wrapkit's sleeps, reset the shared throttle and
   point the home directory (and so the default cache) at a temporary folder.
@@ -172,10 +175,11 @@ versions in `uv.lock` if it moved them past those.
 
 Keep `CITATION.cff` and the README citation in step with each release (the
 author e-mail is the GitHub no-reply address), and keep the README "Data and
-terms" section true: the MIT License covers the code only, the BdE's
-conditions (faithful reproduction, the Banco de España cited as the source) are
-stated, and no data is shipped in the package (the sdist and wheel leave
-`tests/` out).
+terms" section true: the MIT License covers the code only, the conditions of
+the BdE's statistics terms of use (its citation wording, the last-update date,
+no alteration, no implied endorsement, the third-party exclusion) are stated,
+the test fixtures hold made-up values only, and no data is shipped in the
+package (the sdist and wheel leave `tests/` out).
 
 ## Writing for human readers
 

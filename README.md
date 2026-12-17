@@ -279,9 +279,9 @@ uv run --group docs sphinx-build -W -b html docs docs/_build/html  # docs site
 ```
 
 The tests never touch the network: they stub HTTP with
-[`responses`](https://github.com/getsentry/responses) and serve small real
-answers recorded from the service (`tests/fixtures`), gzip-encoded as the
-service sends them.
+[`responses`](https://github.com/getsentry/responses) and serve small answers
+in the service's format with made-up values (`tests/fixtures`), gzip-encoded as
+the service sends them.
 
 In a clone, `uv sync` uses Python 3.12, set in `.python-version`.
 
@@ -296,15 +296,29 @@ Please also credit the underlying data source, the Banco de España.
 ## Data and terms
 
 The MIT License covers this code only, not the data. The data come from the
-Banco de España. Its legal notice (<https://www.bde.es/wbe/en/pie/aviso-legal/>,
-read 11 December 2026) allows personal use of the information, and requires
-that any distribution or reproduction be faithful, without manipulating or
-altering the content, and always cite the Banco de España as the source; data
-used in calculations must also cite it clearly. Anyone who sells or transfers
-the information must say it is available free of charge. The BdE grants no
-general licence beyond these terms.
+Banco de España, whose
+[Terms of Use of Banco de España Statistics](https://www.bde.es/wbe/en/estadisticas/recursos/terminos/terminos-de-uso.html)
+(undated; read 17 December 2026) make its statistics free to access and reuse
+on these conditions:
 
-For example: "Source: Banco de España". The package ships no data; the test
-fixtures are a few unaltered answers of the service, kept for the tests and
-left out of the published package. Not affiliated with or endorsed by the
-Banco de España.
+- cite the source as "Source: Banco de España website (www.bde.es)", or, for
+  processed data, "Source: Own elaboration based on data from the Banco de
+  España website (www.bde.es)";
+- give the date of the last update of the data, when the original shows one;
+- do not alter the information or its metadata, or distort its meaning;
+- do not state or suggest that the Banco de España takes part in, sponsors or
+  supports your reuse;
+- if you sell or charge for a product that includes the data, say that the
+  data are available free of charge on the Banco de España website;
+- respect the conditions on personal data, and never try to re-identify
+  anyone.
+
+These terms do not cover third-party data. Many series on the service come
+from other producers, whom the metadata's `source` field names (Euribor, for
+example, is produced by the European Money Markets Institute under its own
+terms). Check the producer's terms before you republish such a series.
+
+The package ships no data. The test fixtures keep the shape of the service's
+answers, but every value, statistic and source text in them is made up (see
+`tests/fixtures/NOTICE.md`), and they are left out of the published package.
+Not affiliated with or endorsed by the Banco de España.

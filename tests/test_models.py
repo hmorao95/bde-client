@@ -66,7 +66,7 @@ def test_series_info_english():
     assert info.units == "Rate"
     assert info.n_observations == 335
     assert info.info["Name"] == "One-year Euribor"
-    assert info.info["Notes"].startswith("Interbank deposit bid rates")
+    assert info.info["Notes"] == "Made-up note for the tests."
     assert info.links == (
         "https://www.bde.es/webbe/en/estadisticas/compartido/datos/pdf/a1901e.pdf",
         "https://www.bde.es/webbe/es/estadisticas/compartido/datos/xlsx/be1901.xlsx",
@@ -81,7 +81,7 @@ def test_series_info_spanish():
     assert info.units == "Porcentaje"
     assert info.n_observations == 335
     assert info.source is not None
-    assert info.source.startswith("EURIBOR")
+    assert info.source == "Fuente de prueba (inventada)"
 
 
 def test_series_info_daily_count_has_thousands_separator():
