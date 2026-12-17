@@ -61,7 +61,7 @@ def test_to_parquet(client, tmp_path):
 
     frame = pd.read_parquet(path)
     assert len(frame) == 4
-    assert frame["value"].sum() == pytest.approx(-33254.0)
+    assert frame["value"].sum() == pytest.approx(-2980.0)
 
 
 # --------------------------------------------------------------------------- #

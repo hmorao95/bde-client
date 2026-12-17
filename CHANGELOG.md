@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The test fixtures no longer contain real data. They keep the shape of the
+  service's answers, but every value, first/last/min/max statistic and
+  Source/Notes text is made up. The recorded answers included Euribor series,
+  which are third-party data outside the Banco de España's terms of use.
+- The README's "Data and terms" section now follows the Banco de España's
+  statistics terms of use: the exact citation wording, the last-update date,
+  no implied endorsement, and the exclusion of third-party data.
 - Require wrapkit 0.7 (`wrapkit>=0.7,<0.8`).
 - Require wrapkit 0.6 (`wrapkit>=0.6,<0.7`), whose `write_frame`
   refuses Excel output to a `.xls` name instead of writing an `.xlsx`
