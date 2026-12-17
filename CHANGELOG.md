@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `BdEClient` is built on wrapkit's `BaseClient` (`wrapkit.client`), which
+  now provides the session handling (`close`, `with`), the User-Agent, the
+  timeout, the retries, the throttle and the opt-in cache. The constructor,
+  methods, return values, exceptions and their messages, the limit, the cache
+  default (off), the request log line and the CLI are unchanged. Small
+  differences:
+  - requests now carry the wrappers' User-Agent
+    (`Mozilla/5.0 (compatible; bde-client/<version>; +<project URL>)`)
+    instead of requests' stock one; a caller's session that sets its own
+    keeps it;
+  - `repr(client)` reads `BdEClient(lang='en', timeout=30.0)`;
+  - the client gains a `session` property and `user_agent` and `retries`
+    attributes;
+  - `base_url=""` falls back to the default URL;
+  - cache files are written in wrapkit's format, so answers cached by an
+    earlier version are fetched again once;
+  - a cache hit is logged as `Cache hit: <URL> (age …)`, after the request
+    line, which is now logged on a hit too;
+  - a connection error is re-raised as the same `requests` exception type,
+    without the original chained to it.
 - The test fixtures no longer contain real data. They keep the shape of the
   service's answers, but every value, first/last/min/max statistic and
   Source/Notes text is made up. The recorded answers included Euribor series,

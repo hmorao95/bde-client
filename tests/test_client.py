@@ -61,6 +61,43 @@ def test_borrowed_session_is_left_open(monkeypatch):
     assert closed == []
 
 
+def test_repr_shows_language_and_timeout():
+    """``repr`` names the language and the timeout."""
+    assert repr(BdEClient(lang="es", timeout=5)) == "BdEClient(lang='es', timeout=5)"
+
+
+def test_throttle_is_shared_by_host_and_port():
+    """Clients of one host share a budget; the port is part of the host."""
+    assert BdEClient()._throttle_key() == "app.bde.es"
+    local = BdEClient(base_url="http://localhost:8080/api/")
+    assert local.base_url == "http://localhost:8080/api"
+    assert local._throttle_key() == "localhost:8080"
+
+
+@responses.activate
+def test_user_agent_of_a_callers_session_is_kept():
+    """A caller's own User-Agent is kept; requests' stock one is replaced."""
+    add_route("favoritas", "favoritas_en")
+    add_route("favoritas", "favoritas_en")
+    session = requests.Session()
+    session.headers["User-Agent"] = "custom/1.0"
+    BdEClient(session=session).get_latest(EURIBOR_1Y)
+    BdEClient().get_latest(EURIBOR_1Y)
+    assert responses.calls[0].request.headers["User-Agent"] == "custom/1.0"
+    agent = responses.calls[1].request.headers["User-Agent"]
+    assert agent.startswith("Mozilla/5.0 (compatible; bde-client/")
+
+
+@responses.activate
+def test_connection_error_keeps_its_type(client):
+    """A dropped connection, once retries are spent, keeps its requests type."""
+    for _ in range(5):
+        responses.get(f"{BASE}/favoritas", body=requests.ConnectionError("down"))
+    with pytest.raises(requests.ConnectionError, match="down"):
+        client.get_latest(EURIBOR_1Y)
+    assert len(responses.calls) == 5
+
+
 @pytest.mark.parametrize(
     ("codes", "expected"),
     [

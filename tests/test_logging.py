@@ -6,7 +6,7 @@ import logging
 
 import responses
 
-from tests.conftest import EURIBOR_1Y, add_route
+from tests.conftest import BASE, EURIBOR_1Y, add_route
 
 
 def test_library_is_silent_by_default():
@@ -30,7 +30,7 @@ def test_requests_and_summaries_are_logged(client, caplog):
 
 @responses.activate
 def test_cache_hits_are_logged(tmp_path, caplog):
-    """A cache hit is logged at DEBUG."""
+    """A cache hit is logged at DEBUG, with the URL."""
     from bde import BdEClient
 
     add_route("listaSeries", "lista_euribor_30m_en")
@@ -38,4 +38,4 @@ def test_cache_hits_are_logged(tmp_path, caplog):
     with caplog.at_level(logging.DEBUG, logger="bde"):
         client.get_metadata(EURIBOR_1Y)
         client.get_metadata(EURIBOR_1Y)
-    assert "Cache hit: listaSeries" in caplog.text
+    assert f"Cache hit: {BASE}/listaSeries" in caplog.text

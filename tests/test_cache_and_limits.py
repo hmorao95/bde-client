@@ -12,7 +12,7 @@ from wrapkit.http import RateLimitError
 from bde import BdEClient
 from bde.cli import main
 from bde.client import DEFAULT_CACHE_TTL, RATE_LIMIT
-from tests.conftest import EURIBOR_1Y, EURIBOR_3M, add_route
+from tests.conftest import BASE, EURIBOR_1Y, EURIBOR_3M, add_route
 
 # --------------------------------------------------------------------------- #
 # Cache
@@ -82,6 +82,19 @@ def test_errors_are_not_cached(tmp_path):
     for _ in range(2):
         with pytest.raises(Exception, match="NOPE_XYZ"):
             client.get_metadata("NOPE_XYZ")
+    assert len(responses.calls) == 2
+    assert not list(tmp_path.glob("*.json"))
+
+
+@responses.activate
+def test_non_json_success_is_not_cached(tmp_path):
+    """A success that is not JSON is refused each time and never stored."""
+    for _ in range(2):
+        responses.get(f"{BASE}/favoritas", body="<html></html>", status=200)
+    client = BdEClient(cache_dir=tmp_path)
+    for _ in range(2):
+        with pytest.raises(ValueError, match="not JSON"):
+            client.get_latest(EURIBOR_1Y)
     assert len(responses.calls) == 2
     assert not list(tmp_path.glob("*.json"))
 

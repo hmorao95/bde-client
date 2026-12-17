@@ -18,8 +18,10 @@ on-disk cache and a python-fire CLI.
 Layout:
 
 - `src/bde/`: the package.
-  - `client.py`: `BdEClient`, the whole HTTP and data layer, plus the tidy,
-    filtering and incremental helpers.
+  - `client.py`: `BdEClient`, a subclass of wrapkit's `BaseClient` (which
+    brings the session, `close` and `with`, the User-Agent, the timeout, the
+    retries, the throttle and the opt-in cache), the whole HTTP and data
+    layer, plus the tidy, filtering and incremental helpers.
   - `models.py`: frozen dataclasses `LatestValue`, `SeriesInfo` and the
     service-date parser `api_date`.
   - `exceptions.py`: `BdEError` and its subclasses.
@@ -35,8 +37,8 @@ Layout:
 - `examples/`: runnable examples (they call the live service).
 
 Shared plumbing comes from [`wrapkit`](https://github.com/hmorao95/wrapkit),
-from PyPI (`wrapkit>=0.7,<0.8` in `pyproject.toml`): the package logger and
-CLI logging, the CLI runner (`wrapkit.cli.run`, which returns the command's
+from PyPI (`wrapkit>=0.7,<0.8` in `pyproject.toml`): the client base class
+(`wrapkit.client.BaseClient`), the package logger and CLI logging, the CLI runner (`wrapkit.cli.run`, which returns the command's
 value) and `as_text`, the disk cache, retries and the throttle, the tidy
 shape's column order/dtypes/sort, period bounds (`period_start`/`period_end`),
 polars conversion, the incremental helpers (`read_existing`, `select_new`,
@@ -117,10 +119,16 @@ versions in `uv.lock` if it moved them past those.
   `EM`). Package errors derive from `BdEError`; an unknown code is
   `SeriesNotFoundError`, any other refused request `BdEHTTPError`; a malformed
   success answer is a `ValueError`.
-- **HTTP**: every request goes through the single `BdEClient._get` choke point:
-  cache lookup, wrapkit's `get_with_retries` with the shared `Throttle`
-  (`RATE_LIMIT`, one request per second, no published limit), UTF-8, error
-  mapping, then cache store (successes only). Parameters go out as a list of
+- **HTTP**: every request goes through the single `BdEClient._get` choke point,
+  which calls `BaseClient._send` with `cache=True`: cache lookup, retries
+  with `RETRY_POLICY` behind the shared throttle (`RATE_LIMIT`, one request
+  per second, no published limit; keyed by the base URL's host and port,
+  `_throttle_key`), UTF-8 (`response_encoding`), error mapping (`_check`),
+  then the cache store of successes whose body is JSON (`_cacheable`);
+  `_decode_json` turns a body that is not JSON into a `ValueError`.
+  `_announce` logs the query URL-encoded, as it is sent. The base class adds
+  the User-Agent only when the session has none or requests' stock one
+  (`force_user_agent = False`), so a caller's session keeps its own. Parameters go out as a list of
   pairs, so `requests` percent-encodes `#`, `%` and `,`.
 - **Cache**: off by default (`cache_dir=None`, the owner's choice). A caller
   opts in with a folder or wrapkit's `DEFAULT_CACHE_DIR` (`~/.cache/bde`);
@@ -160,8 +168,11 @@ versions in `uv.lock` if it moved them past those.
   committing it. Never commit real values: many series are third-party data
   (Euribor, for example) that the BdE's terms do not cover.
 - CLI tests drive `bde.cli.main([...])` with an argv list.
-- The autouse fixtures patch wrapkit's sleeps, reset the shared throttle and
-  point the home directory (and so the default cache) at a temporary folder.
+- `tests/conftest.py` loads `wrapkit.testing` (`pytest_plugins`); its autouse
+  fixtures turn on `wrapkit_sleeps` (sleeps recorded, not slept; the clock
+  moves only by them), `wrapkit_fresh_throttles` (fresh throttle state) and
+  `isolated_home` (a temporary home directory, so the default cache too);
+  `cli_logger_fixture` undoes any CLI logging setup after each test.
 - Add tests for every new behavior; keep coverage healthy.
 
 ## Dependencies
