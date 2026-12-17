@@ -25,7 +25,7 @@ dependencies = [
     # Shared plumbing of these wrappers (CLI, cache, frames, writers and HTTP
     # helpers). 0.4.1 writes Excel text starting with "=" as text and returns
     # the command's value from cli.run.
-    "wrapkit>=0.6,<0.7",
+    "wrapkit>=0.7,<0.8",
 ]
 
 [project.urls]
