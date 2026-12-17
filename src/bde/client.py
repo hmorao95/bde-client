@@ -11,27 +11,26 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, overload
+from typing import TYPE_CHECKING, Any, Literal, overload, override
 from urllib.parse import urlencode, urlsplit
 
 import pandas as pd
-import requests
-from wrapkit.cache import DiskCache, resolve_cache_dir
+from wrapkit.client import BaseClient
 from wrapkit.frames import as_polars as _to_polars
 from wrapkit.frames import empty_tidy, period_end, period_start, tidy_frame
-from wrapkit.http import RateLimit, RetryPolicy, Throttle, get_with_retries
+from wrapkit.http import RateLimit, RetryPolicy
 from wrapkit.incremental import read_existing, select_new, upsert
 from wrapkit.io import write_frame
 from wrapkit.log import package_logger
 
-from bde.exceptions import BdEHTTPError, SeriesNotFoundError
+from bde.exceptions import BdEError, BdEHTTPError, SeriesNotFoundError
 from bde.models import LatestValue, SeriesInfo, api_date
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
-    from typing import Self
 
     import polars as pl
+    import requests
     from wrapkit.cache import CacheDir
 
 DEFAULT_BASE_URL = "https://app.bde.es/bierest/resources/srdatosapp"
@@ -92,7 +91,7 @@ _VALIDATION_ERROR = 412
 _YEAR_RANGE = re.compile(r"^\d{4}$")
 
 
-class BdEClient:
+class BdEClient(BaseClient):
     """A thin, typed wrapper over the BdE statistics web service.
 
     Example:
@@ -107,6 +106,20 @@ class BdEClient:
         with BdEClient(lang="es") as client:
             latest = client.get_latest(["D_1NBAF472", "D_DNBAD172"])
     """
+
+    distribution = "bde-client"
+    project_url = "https://github.com/hmorao95/bde-client"
+    default_base_url = DEFAULT_BASE_URL
+    default_timeout = DEFAULT_TIMEOUT
+    rate_limit = RATE_LIMIT
+    retry_policy = RETRY_POLICY
+    logger = _log
+    error_class = BdEError
+    default_cache_ttl = DEFAULT_CACHE_TTL
+    # The service declares UTF-8 (BaseClient's response_encoding pins it, so
+    # accents never depend on guessing). A caller's session keeps its own
+    # User-Agent; the client's is sent only instead of requests' stock one.
+    force_user_agent = False
 
     def __init__(  # ruff: ignore[too-many-parameters] - keyword-only configuration
         self,
@@ -147,46 +160,121 @@ class BdEClient:
             msg = f"lang must be one of {', '.join(LANGUAGES)}, got {lang!r}."
             raise ValueError(msg)
         self.lang = language
-        # Strip a trailing slash so path joins never produce a double slash.
-        self.base_url = base_url.rstrip("/")
-        self.timeout = timeout
-        # Reuse the caller's session when given; otherwise create one we own
-        # and are responsible for closing.
-        self._session = session or requests.Session()
-        self._owns_session = session is None
-        # One throttle per host, shared by every client in the process, gates
-        # every network request (retries included, cache hits excluded).
-        self._throttle = Throttle(
-            requests_per_second,
-            _log,
-            limit=RATE_LIMIT,
-            key=urlsplit(self.base_url).netloc or self.base_url,
-        )
-        self._cache = DiskCache(
-            resolve_cache_dir(cache_dir, "bde"), cache_ttl, logger=_log
+        # BaseClient owns the session (closed by close() and ``with`` when it
+        # created it), the User-Agent, the timeout, the retries, the cache and
+        # the throttle: one per host, shared by every client in the process,
+        # gating every network request (retries included, cache hits
+        # excluded).
+        super().__init__(
+            # Strip a trailing slash so path joins never produce a double slash.
+            base_url=base_url.rstrip("/"),
+            timeout=timeout,
+            session=session,
+            requests_per_second=requests_per_second,
+            cache_dir=cache_dir,
+            cache_ttl=cache_ttl,
         )
 
-    def __enter__(self) -> Self:
-        """Return ``self`` for use in a ``with`` block."""
-        return self
+    @override
+    def _repr_fields(self) -> dict[str, object]:
+        """Show the language and the timeout in ``repr``.
 
-    def __exit__(self, *_exc: object) -> None:
-        """Close the session on context-manager exit."""
-        self.close()
+        Returns:
+            ``lang``, then BaseClient's fields (``timeout``).
+        """
+        return {"lang": self.lang, **super()._repr_fields()}
 
-    def close(self) -> None:
-        """Close the underlying HTTP session if this client created it."""
-        if self._owns_session:
-            self._session.close()
+    @override
+    def _throttle_key(self) -> str | None:
+        """Share the request budget by the base URL's host and port.
+
+        Returns:
+            The base URL's network location, or the base URL itself when it
+            has none.
+        """
+        return urlsplit(self.base_url).netloc or self.base_url
 
     # -- low-level ---------------------------------------------------------
+
+    @override
+    def _announce(
+        self,
+        method: str,
+        label: str,
+        pairs: list[tuple[str, Any]],
+        body: object = None,
+    ) -> None:
+        """Log a request at DEBUG with its query URL-encoded, as it is sent.
+
+        Args:
+            method: The HTTP method.
+            label: The endpoint, ``favoritas`` or ``listaSeries``.
+            pairs: The query parameters (the service is keyless).
+            body: Always ``None``: every request is a GET.
+        """
+        del body
+        self.logger.debug("%s %s %s", method, label, urlencode(pairs))
+
+    @override
+    def _check(self, resp: requests.Response, label: str) -> None:
+        """Turn a non-success answer into the package's exception.
+
+        Args:
+            resp: The answer.
+            label: The endpoint.
+
+        Raises:
+            SeriesNotFoundError: If the service reports an unknown series code.
+            BdEHTTPError: If the response status is not a success code.
+        """  # ruff: ignore[extraneous-docstring-exception] - raised by _raise_for_error
+        del label
+        if not resp.ok:
+            _raise_for_error(resp)
+
+    @override
+    def _cacheable(self, resp: requests.Response) -> bool:
+        """Keep a success that is not JSON out of the cache.
+
+        Args:
+            resp: A success answer.
+
+        Returns:
+            Whether the body is JSON (only those are stored).
+        """
+        try:
+            resp.json()
+        except ValueError:
+            return False
+        return True
+
+    @override
+    def _decode_json(self, resp: requests.Response, label: str) -> Any:
+        """Decode a JSON answer.
+
+        Args:
+            resp: A success answer.
+            label: The endpoint.
+
+        Returns:
+            The decoded payload.
+
+        Raises:
+            ValueError: If the answer is not JSON.
+        """
+        del label
+        try:
+            return resp.json()
+        except ValueError as exc:
+            msg = f"BdE answered {resp.url} with a body that is not JSON."
+            raise ValueError(msg) from exc
 
     def _get(self, endpoint: str, params: list[tuple[str, str]]) -> Any:
         """Perform a GET request (or read the cache) and return the JSON body.
 
         ``requests`` percent-encodes the parameters, so a ``#`` in a series
         code goes out as ``%23`` and a ``%`` as ``%25``, as the service
-        requires. Answers are gzip-encoded; ``requests`` decodes them.
+        requires. Answers are gzip-encoded; ``requests`` decodes them. Only
+        successful JSON answers are stored in the cache.
 
         Args:
             endpoint: ``"favoritas"`` or ``"listaSeries"``.
@@ -199,34 +287,11 @@ class BdEClient:
             SeriesNotFoundError: If the service reports an unknown series code.
             BdEHTTPError: If the response status is not a success code.
             ValueError: If a success response is not JSON.
-        """  # ruff: ignore[extraneous-docstring-exception] - raised by _raise_for_error
-        hit, cached = self._cache.get(endpoint, params)
-        if hit:
-            return cached
-        url = f"{self.base_url}/{endpoint}"
-        _log.debug("GET %s %s", endpoint, urlencode(params))
-        response = get_with_retries(
-            self._session,
-            url,
-            policy=RETRY_POLICY,
-            throttle=self._throttle,
-            logger=_log,
-            label=endpoint,
-            params=params,
-            timeout=self.timeout,
+        """  # ruff: ignore[extraneous-docstring-exception] - raised by _check and _decode_json
+        response = self._send(
+            "GET", endpoint, params=params, label=endpoint, cache=True
         )
-        # The service declares UTF-8; pin it so accents never depend on guessing.
-        response.encoding = "utf-8"
-        if not response.ok:
-            _raise_for_error(response)
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            msg = f"BdE answered {response.url} with a body that is not JSON."
-            raise ValueError(msg) from exc
-        # Only successful answers are stored.
-        self._cache.put(endpoint, params, payload)
-        return payload
+        return self._decode_json(response, endpoint)
 
     def _lista(self, codes: list[str], rango: str | None) -> list[dict[str, Any]]:
         """Run one ``listaSeries`` request.
