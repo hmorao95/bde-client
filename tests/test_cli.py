@@ -1,41 +1,46 @@
-"""Tests for the ``bde`` command line (python-fire), driven through ``main``."""
+"""This module tests the ``bde`` command line (python-fire), driven through ``main``."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import io
-import logging
+import io  # For reading the printed CSV
+import logging  # For the package logger's handlers
 
-import pandas as pd
-import pytest
-import responses
+import pandas as pd  # For reading the printed and written CSV
+import pytest  # For parameters and raised errors
+import responses  # For mocking the service
 
-from bde.cli import _codes, _lookback_days, cli, main
+from bde.cli import (
+    _codes,  # For flattening Fire's codes
+    _lookback_days,  # For validating the look-back flag
+    cli,  # For the console-script entry point
+    main,  # For running the commands
+)
 from tests.conftest import (
-    DEBT,
-    DEFICIT,
-    EURIBOR_1Y,
-    EURIBOR_3M,
-    GOODS,
-    add_route,
-    lista,
+    DEBT,  # For the public-debt code
+    DEFICIT,  # For the deficit code
+    EURIBOR_1Y,  # For the one-year Euribor code
+    EURIBOR_3M,  # For the three-month Euribor code
+    GOODS,  # For the goods-trade code
+    add_route,  # For registering a recorded answer
+    lista,  # For the exact ``listaSeries`` query
 )
 
 
 def test_codes_are_flattened():
-    """Fire's tuples and lists of codes are unpacked."""
+    """This function checks that Fire's tuples and lists of codes are unpacked."""
     assert _codes(("A", ("B", "C"), ["D"])) == ["A", "B", "C", "D"]
 
 
 @pytest.mark.parametrize("bad", ["7", 7.5, True])
 def test_lookback_days_must_be_whole(bad):
-    """Only a whole number of days is accepted."""
+    """This function checks that only a whole number of days is accepted."""
     with pytest.raises(ValueError, match="lookback-days"):
         _lookback_days(bad)
 
 
 @responses.activate
 def test_latest(capsys):
-    """``bde latest`` prints CSV and returns it."""
+    """This function checks that ``bde latest`` prints CSV and returns it."""
     add_route(
         "favoritas",
         "favoritas_en",
@@ -51,7 +56,7 @@ def test_latest(capsys):
 
 @responses.activate
 def test_comma_separated_codes():
-    """``A,B`` (one Fire tuple) asks for both codes."""
+    """This function checks that ``A,B`` (one Fire tuple) asks for both codes."""
     add_route(
         "favoritas",
         "favoritas_en",
@@ -63,7 +68,7 @@ def test_comma_separated_codes():
 
 @responses.activate
 def test_spanish():
-    """``--lang es`` asks for Spanish text."""
+    """This function checks that ``--lang es`` asks for Spanish text."""
     add_route(
         "listaSeries", "lista_euribor_30m_es", params=lista(EURIBOR_1Y, idioma="es")
     )
@@ -75,7 +80,7 @@ def test_spanish():
 
 @responses.activate
 def test_metadata_dotted_code():
-    """A code with dots stays one string."""
+    """This function checks that a code with dots stays one string."""
     add_route("listaSeries", "lista_goods_2024_en", params=lista(GOODS))
     out = main(["--no-cache", "metadata", GOODS])
     assert out == {
@@ -85,7 +90,7 @@ def test_metadata_dotted_code():
 
 @responses.activate
 def test_observations_with_year_range():
-    """``--rango 2024`` (an int to Fire) goes out as text."""
+    """This function checks that ``--rango 2024`` (an int to Fire) goes out as text."""
     add_route(
         "listaSeries",
         "lista_debt_deficit_2024_en",
@@ -102,7 +107,7 @@ def test_observations_with_year_range():
 
 @responses.activate
 def test_observations_bare_flag_before_codes():
-    """A bare ``--wide`` before the codes does not swallow one."""
+    """This function checks that a bare ``--wide`` before the codes does not swallow one."""
     add_route("listaSeries", "lista_goods_2024_en")
     out = main(
         [
@@ -123,7 +128,7 @@ def test_observations_bare_flag_before_codes():
 
 @responses.activate
 def test_writers(tmp_path):
-    """``to-csv``, ``to-excel`` and ``to-parquet`` write files and report."""
+    """This function checks that ``to-csv``, ``to-excel`` and ``to-parquet`` write files and report."""
     add_route("listaSeries", "lista_goods_2024_en")
     csv, xlsx, parquet = (
         tmp_path / f"goods.{ext}" for ext in ("csv", "xlsx", "parquet")
@@ -148,7 +153,7 @@ def test_writers(tmp_path):
 
 @responses.activate
 def test_update_csv_and_new_observations(tmp_path):
-    """``update-csv`` then ``new-observations`` on the same file."""
+    """This function checks ``update-csv`` then ``new-observations`` on the same file."""
     add_route("listaSeries", "lista_euribor_max_en")
     path = tmp_path / "rates.csv"
 
@@ -166,7 +171,7 @@ def test_update_csv_and_new_observations(tmp_path):
 
 @responses.activate
 def test_cache_dir_flag(tmp_path):
-    """``--cache-dir`` stores answers there; a repeat call is not sent."""
+    """This function checks that ``--cache-dir`` stores answers there; a repeat call is not sent."""
     add_route("favoritas", "favoritas_en")
     cache = tmp_path / "cache"
     main(["--cache-dir", str(cache), "latest", EURIBOR_1Y, EURIBOR_3M])
@@ -178,7 +183,7 @@ def test_cache_dir_flag(tmp_path):
 
 @responses.activate
 def test_no_cache_by_default(tmp_path):
-    """Without ``--cache-dir``, every command asks the service."""
+    """This function checks that without ``--cache-dir``, every command asks the service."""
     add_route("favoritas", "favoritas_en")
     main(["latest", EURIBOR_1Y, EURIBOR_3M])
     main(["latest", EURIBOR_1Y, EURIBOR_3M])
@@ -187,7 +192,7 @@ def test_no_cache_by_default(tmp_path):
 
 @responses.activate
 def test_no_cache_wins_over_cache_dir(tmp_path):
-    """``--no-cache`` turns off a ``--cache-dir`` given with it."""
+    """This function checks that ``--no-cache`` turns off a ``--cache-dir`` given with it."""
     add_route("favoritas", "favoritas_en")
     cache = tmp_path / "cache"
     for _ in range(2):
@@ -198,7 +203,7 @@ def test_no_cache_wins_over_cache_dir(tmp_path):
 
 @responses.activate
 def test_unknown_code_is_a_clean_error(capsys):
-    """An unknown code prints one ``Error:`` line and exits 1."""
+    """This function checks that an unknown code prints one ``Error:`` line and exits 1."""
     add_route("listaSeries", "error_series_missing", status=412)
     with pytest.raises(SystemExit) as info:
         main(["--no-cache", "observations", "NOPE_XYZ"])
@@ -209,14 +214,14 @@ def test_unknown_code_is_a_clean_error(capsys):
 
 
 def test_bad_language_is_a_clean_error(capsys):
-    """An unknown language is reported, not a traceback."""
+    """This function checks that an unknown language is reported, not a traceback."""
     with pytest.raises(SystemExit):
         main(["--lang", "fr", "latest", EURIBOR_1Y])
     assert "lang must be one of en, es" in capsys.readouterr().err
 
 
 def test_bad_log_level_is_a_clean_error(capsys):
-    """An unknown log level is reported."""
+    """This function checks that an unknown log level is reported."""
     with pytest.raises(SystemExit):
         main(["--log-level", "loud", "latest", EURIBOR_1Y])
     assert "log_level must be one of" in capsys.readouterr().err
@@ -224,7 +229,7 @@ def test_bad_log_level_is_a_clean_error(capsys):
 
 @responses.activate
 def test_log_file_gets_debug_lines(tmp_path):
-    """``--log-file`` keeps a full DEBUG log, including the request."""
+    """This function checks that ``--log-file`` keeps a full DEBUG log, including the request."""
     add_route("favoritas", "favoritas_en")
     log_file = tmp_path / "bde.log"
     main(["--no-cache", "--log-file", str(log_file), "latest", EURIBOR_1Y, EURIBOR_3M])
@@ -238,7 +243,7 @@ def test_log_file_gets_debug_lines(tmp_path):
 
 @responses.activate
 def test_console_entry_point_returns_none(monkeypatch, capsys):
-    """``cli()`` prints once and returns ``None``, so the script exits 0."""
+    """This function checks that ``cli()`` prints once and returns ``None``, so the script exits 0."""
     add_route("favoritas", "favoritas_en")
     monkeypatch.setattr(
         "sys.argv", ["bde", "--no-cache", "latest", EURIBOR_1Y, EURIBOR_3M]

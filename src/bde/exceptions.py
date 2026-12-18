@@ -1,22 +1,23 @@
-"""Exception types raised by the :mod:`bde` package."""
+"""This module defines the exception types raised by the :mod:`bde` package."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING  # For imports needed only by the type checker
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable  # For the type of the missing codes
 
 
 class BdEError(Exception):
-    """Base class for all errors raised by this package."""
+    """This class is the base class for all errors raised by this package."""
 
 
 class BdEHTTPError(BdEError):
-    """Raised when the BdE web service answers with a non-success status code."""
+    """This class is raised when the BdE web service answers with a non-success status code."""
 
     def __init__(self, status_code: int, url: str, message: str = "") -> None:
-        """Store request context alongside the human-readable message.
+        """
+        This method stores request context alongside the human-readable message.
 
         Args:
             status_code: HTTP status code returned by the service.
@@ -35,10 +36,11 @@ class BdEHTTPError(BdEError):
 
 
 class SeriesNotFoundError(BdEError):
-    """Raised when one or more requested series codes do not exist at the BdE."""
+    """This class is raised when one or more requested series codes do not exist at the BdE."""
 
     def __init__(self, codes: Iterable[str]) -> None:
-        """Record the missing series codes.
+        """
+        This method records the missing series codes.
 
         Args:
             codes: The series codes the service reported as unknown.

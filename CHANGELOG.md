@@ -57,6 +57,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now leaves out `tests/fixtures/`, as the `pyproject.toml` skip already did.
 - `.gitattributes` keeps line endings LF in the repository; `.editorconfig`
   and a pull-request template are added.
+- Every import carries a comment on what the module uses it for, and every
+  docstring summary starts with "This module", "This class", "This method" or
+  "This function".
 
 ### Security
 

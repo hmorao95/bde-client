@@ -1,8 +1,8 @@
-"""Sphinx configuration for the bde-client documentation site."""
+"""This module is the Sphinx configuration for the bde-client documentation site."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-from importlib import metadata
+from importlib import metadata  # For the release number of the installed package
 
 project = "bde-client"
 author = "Hugo Morão"

@@ -1,4 +1,5 @@
-"""HTTP client for the Banco de España (BdE) statistics web service.
+"""
+This module is the HTTP client for the Banco de España (BdE) statistics web service.
 
 The public entry point is :class:`BdEClient`. It wraps the two request types
 under ``https://app.bde.es/bierest/resources/srdatosapp``: ``favoritas`` (the
@@ -7,31 +8,63 @@ observations), and returns typed models or tidy :class:`pandas.DataFrame`
 objects.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import re
-from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, overload, override
-from urllib.parse import urlencode, urlsplit
+import re  # For spotting the unknown-series message
+from pathlib import Path  # For the output file paths
+from typing import (
+    TYPE_CHECKING,  # For imports needed only by the type checker
+    Any,  # For loose JSON types
+    Literal,  # For the ``as_polars`` overloads
+    overload,  # For the pandas or polars return types
+    override,  # For the hooks that override the base client
+)
+from urllib.parse import (
+    urlencode,  # For logging the query as sent
+    urlsplit,  # For the throttle key's host and port
+)
 
-import pandas as pd
-from wrapkit.client import BaseClient
-from wrapkit.frames import as_polars as _to_polars
-from wrapkit.frames import empty_tidy, period_end, period_start, tidy_frame
-from wrapkit.http import RateLimit, RetryPolicy
-from wrapkit.incremental import read_existing, select_new, upsert
-from wrapkit.io import write_frame
-from wrapkit.log import package_logger
+import pandas as pd  # For the DataFrames the client returns
+from wrapkit.client import BaseClient  # For the shared HTTP client base
+from wrapkit.frames import as_polars as _to_polars  # For polars frames; name is a kwarg
+from wrapkit.frames import (
+    empty_tidy,  # For an empty tidy frame
+    period_end,  # For the last day of a period bound
+    period_start,  # For the first day of a period bound
+    tidy_frame,  # For the tidy shape shared by the wrappers
+)
+from wrapkit.http import (
+    RateLimit,  # For the request rate limit
+    RetryPolicy,  # For the retry rules
+)
+from wrapkit.incremental import (
+    read_existing,  # For reading a stored CSV
+    select_new,  # For picking new or revised rows
+    upsert,  # For merging new rows into a CSV
+)
+from wrapkit.io import write_frame  # For writing CSV, Excel and Parquet files
+from wrapkit.log import package_logger  # For the package logger
 
-from bde.exceptions import BdEError, BdEHTTPError, SeriesNotFoundError
-from bde.models import LatestValue, SeriesInfo, api_date
+from bde.exceptions import (
+    BdEError,  # For the base error
+    BdEHTTPError,  # For non-success answers
+    SeriesNotFoundError,  # For unknown series codes
+)
+from bde.models import (
+    LatestValue,  # For the latest-value records
+    SeriesInfo,  # For the series metadata records
+    api_date,  # For reading service timestamps
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import (
+        Callable,  # For the sort key function
+        Iterable,  # For the series code arguments
+    )
 
-    import polars as pl
-    import requests
-    from wrapkit.cache import CacheDir
+    import polars as pl  # For the polars return types
+    import requests  # For the type of the session argument
+    from wrapkit.cache import CacheDir  # For the type of the cache folder argument
 
 DEFAULT_BASE_URL = "https://app.bde.es/bierest/resources/srdatosapp"
 DEFAULT_TIMEOUT = 30.0
@@ -92,7 +125,8 @@ _YEAR_RANGE = re.compile(r"^\d{4}$")
 
 
 class BdEClient(BaseClient):
-    """A thin, typed wrapper over the BdE statistics web service.
+    """
+    This class is a thin, typed wrapper over the BdE statistics web service.
 
     Example:
         >>> client = BdEClient()
@@ -132,7 +166,8 @@ class BdEClient(BaseClient):
         cache_dir: CacheDir = None,
         cache_ttl: float = DEFAULT_CACHE_TTL,
     ) -> None:
-        """Configure the client.
+        """
+        This method configures the client.
 
         Args:
             base_url: Root URL of the web service.
@@ -177,7 +212,8 @@ class BdEClient(BaseClient):
 
     @override
     def _repr_fields(self) -> dict[str, object]:
-        """Show the language and the timeout in ``repr``.
+        """
+        This method shows the language and the timeout in ``repr``.
 
         Returns:
             ``lang``, then BaseClient's fields (``timeout``).
@@ -186,7 +222,8 @@ class BdEClient(BaseClient):
 
     @override
     def _throttle_key(self) -> str | None:
-        """Share the request budget by the base URL's host and port.
+        """
+        This method shares the request budget by the base URL's host and port.
 
         Returns:
             The base URL's network location, or the base URL itself when it
@@ -204,7 +241,8 @@ class BdEClient(BaseClient):
         pairs: list[tuple[str, Any]],
         body: object = None,
     ) -> None:
-        """Log a request at DEBUG with its query URL-encoded, as it is sent.
+        """
+        This method logs a request at DEBUG with its query URL-encoded, as it is sent.
 
         Args:
             method: The HTTP method.
@@ -217,7 +255,8 @@ class BdEClient(BaseClient):
 
     @override
     def _check(self, resp: requests.Response, label: str) -> None:
-        """Turn a non-success answer into the package's exception.
+        """
+        This method turns a non-success answer into the package's exception.
 
         Args:
             resp: The answer.
@@ -233,7 +272,8 @@ class BdEClient(BaseClient):
 
     @override
     def _cacheable(self, resp: requests.Response) -> bool:
-        """Keep a success that is not JSON out of the cache.
+        """
+        This method keeps a success that is not JSON out of the cache.
 
         Args:
             resp: A success answer.
@@ -249,7 +289,8 @@ class BdEClient(BaseClient):
 
     @override
     def _decode_json(self, resp: requests.Response, label: str) -> Any:
-        """Decode a JSON answer.
+        """
+        This method decodes a JSON answer.
 
         Args:
             resp: A success answer.
@@ -269,7 +310,8 @@ class BdEClient(BaseClient):
             raise ValueError(msg) from exc
 
     def _get(self, endpoint: str, params: list[tuple[str, str]]) -> Any:
-        """Perform a GET request (or read the cache) and return the JSON body.
+        """
+        This method performs a GET request (or reads the cache) and returns the JSON body.
 
         ``requests`` percent-encodes the parameters, so a ``#`` in a series
         code goes out as ``%23`` and a ``%`` as ``%25``, as the service
@@ -294,7 +336,8 @@ class BdEClient(BaseClient):
         return self._decode_json(response, endpoint)
 
     def _lista(self, codes: list[str], rango: str | None) -> list[dict[str, Any]]:
-        """Run one ``listaSeries`` request.
+        """
+        This method runs one ``listaSeries`` request.
 
         Args:
             codes: Series codes.
@@ -312,7 +355,8 @@ class BdEClient(BaseClient):
     # -- latest values -----------------------------------------------------
 
     def get_latest(self, codes: str | Iterable[str]) -> list[LatestValue]:
-        """Fetch the latest published value of one or more series.
+        """
+        This method fetches the latest published value of one or more series.
 
         Args:
             codes: A series code, a comma-separated string of codes, or an
@@ -337,7 +381,8 @@ class BdEClient(BaseClient):
         return _in_order(values, wanted, lambda v: v.code)
 
     def latest_frame(self, codes: str | Iterable[str]) -> pd.DataFrame:
-        """Fetch the latest values as a DataFrame, one row per series.
+        """
+        This method fetches the latest values as a DataFrame, one row per series.
 
         Args:
             codes: Series codes (see :meth:`get_latest`).
@@ -365,7 +410,8 @@ class BdEClient(BaseClient):
     # -- metadata ----------------------------------------------------------
 
     def get_metadata(self, codes: str | Iterable[str]) -> list[SeriesInfo]:
-        """Fetch the metadata of one or more series.
+        """
+        This method fetches the metadata of one or more series.
 
         One ``listaSeries`` request with the service's default (shortest)
         range, so it stays small; the observations it carries are ignored.
@@ -386,7 +432,8 @@ class BdEClient(BaseClient):
     def get_series_raw(
         self, codes: str | Iterable[str], rango: str | int | None = "MAX"
     ) -> list[dict[str, Any]]:
-        """Fetch the decoded ``listaSeries`` objects of one or more series.
+        """
+        This method fetches the decoded ``listaSeries`` objects of one or more series.
 
         For ``rango="MAX"`` the daily series are assembled year by year (the
         service refuses ``MAX`` for them); their ``fechas`` and ``valores``
@@ -410,7 +457,8 @@ class BdEClient(BaseClient):
         start_year: int | None = None,
         end_year: int | None = None,
     ) -> list[dict[str, Any]]:
-        """Fetch ``listaSeries`` objects, assembling daily ``MAX`` by year.
+        """
+        This method fetches ``listaSeries`` objects, assembling daily ``MAX`` by year.
 
         ``MAX`` is tried for every code at once; only if the service refuses
         it (a daily series is among them) are the frequencies looked up.
@@ -459,7 +507,8 @@ class BdEClient(BaseClient):
         start_year: int | None,
         end_year: int | None,
     ) -> dict[str, Any]:
-        """Assemble a daily series' history from one request per year.
+        """
+        This method assembles a daily series' history from one request per year.
 
         The latest year is fetched first: its answer names the first period
         (``fechaInicio``), which bounds the loop. Each yearly answer also holds
@@ -527,7 +576,8 @@ class BdEClient(BaseClient):
         wide: bool = False,
         as_polars: bool = False,
     ) -> pd.DataFrame | pl.DataFrame:
-        """Fetch observations of one or more series as a tidy DataFrame.
+        """
+        This method fetches observations of one or more series as a tidy DataFrame.
 
         The default ``rango="MAX"`` asks for the full history: one request
         for all the series. The service refuses ``MAX`` when any of them is
@@ -590,7 +640,8 @@ class BdEClient(BaseClient):
         end: str | None = None,
         wide: bool = False,
     ) -> int:
-        """Fetch observations and write them to a CSV file.
+        """
+        This method fetches observations and writes them to a CSV file.
 
         Args:
             path: Destination CSV path.
@@ -621,7 +672,8 @@ class BdEClient(BaseClient):
         end: str | None = None,
         wide: bool = False,
     ) -> int:
-        """Fetch observations and write them to an Excel workbook (sheet ``data``).
+        """
+        This method fetches observations and writes them to an Excel workbook (sheet ``data``).
 
         Args:
             path: Destination ``.xlsx`` path.
@@ -652,7 +704,8 @@ class BdEClient(BaseClient):
         end: str | None = None,
         wide: bool = False,
     ) -> Path:
-        """Fetch observations and write them to a Parquet file.
+        """
+        This method fetches observations and writes them to a Parquet file.
 
         Args:
             path: Destination ``.parquet`` path.
@@ -680,7 +733,8 @@ class BdEClient(BaseClient):
         existing: pd.DataFrame | str | Path | None,
         codes: str | Iterable[str] | None = None,
     ) -> pd.DataFrame:
-        """Return only the observations newer than what ``existing`` holds.
+        """
+        This method returns only the observations newer than what ``existing`` holds.
 
         For each series the latest stored ``date`` is the cutoff and only
         strictly later rows are returned; series absent from ``existing`` come
@@ -705,7 +759,8 @@ class BdEClient(BaseClient):
         *,
         lookback_days: int = DEFAULT_LOOKBACK_DAYS,
     ) -> pd.DataFrame:
-        """Incrementally update a tidy CSV file in place.
+        """
+        This method incrementally updates a tidy CSV file in place.
 
         On the first run (file missing) the full history is written. Later
         runs compare, for each series, the fetched observations from
@@ -772,7 +827,8 @@ class BdEClient(BaseClient):
         *,
         lookback_days: int | None,
     ) -> pd.DataFrame:
-        """Fetch the target series, keeping rows past each stored series' cutoff.
+        """
+        This method fetches the target series, keeping rows past each stored series' cutoff.
 
         The cutoff is the latest date ``existing_df`` holds for the series.
         With ``lookback_days=None`` only rows strictly after it are kept;
@@ -839,7 +895,8 @@ class BdEClient(BaseClient):
 
 
 def _raise_for_error(response: requests.Response) -> None:
-    """Turn a non-success answer into the package's exception.
+    """
+    This function turns a non-success answer into the package's exception.
 
     The service answers a validation error with HTTP 412 and a JSON body
     (``errNum``, ``errMsgUsr``, ``errMsgDebug``); an unknown series code is one
@@ -867,7 +924,8 @@ def _raise_for_error(response: requests.Response) -> None:
 
 
 def _as_list(payload: Any) -> list[dict[str, Any]]:
-    """Check that a success payload is a list of objects.
+    """
+    This function checks that a success payload is a list of objects.
 
     Args:
         payload: The decoded JSON.
@@ -885,7 +943,8 @@ def _as_list(payload: Any) -> list[dict[str, Any]]:
 
 
 def _code_of(item: dict[str, Any]) -> str:
-    """Return the series code of a ``listaSeries`` object.
+    """
+    This function returns the series code of a ``listaSeries`` object.
 
     Args:
         item: One object of the answer.
@@ -897,7 +956,8 @@ def _code_of(item: dict[str, Any]) -> str:
 
 
 def _in_order[T](items: list[T], codes: list[str], key: Callable[[T], str]) -> list[T]:
-    """Sort ``items`` into the order of ``codes``, keeping unmatched ones last.
+    """
+    This function sorts ``items`` into the order of ``codes``, keeping unmatched ones last.
 
     Args:
         items: Objects from the service.
@@ -914,7 +974,8 @@ def _in_order[T](items: list[T], codes: list[str], key: Callable[[T], str]) -> l
 
 
 def _normalise_codes(codes: str | Iterable[str]) -> list[str]:
-    """Turn the ``codes`` argument into a list of distinct codes.
+    """
+    This function turns the ``codes`` argument into a list of distinct codes.
 
     Args:
         codes: One code, a comma-separated string, or an iterable of codes.
@@ -934,7 +995,8 @@ def _normalise_codes(codes: str | Iterable[str]) -> list[str]:
 
 
 def _normalise_rango(rango: str | int | None) -> str | None:
-    """Validate the ``rango`` argument.
+    """
+    This function validates the ``rango`` argument.
 
     The service is case-sensitive (``max`` gets an HTML error page), so the
     code is upper-cased.
@@ -962,7 +1024,8 @@ def _normalise_rango(rango: str | int | None) -> str | None:
 def _bounds(
     start: str | None, end: str | None
 ) -> tuple[pd.Timestamp | None, tuple[pd.Timestamp, bool] | None]:
-    """Parse the ``start`` and ``end`` bounds.
+    """
+    This function parses the ``start`` and ``end`` bounds.
 
     Args:
         start: Lower bound text, or ``None``.
@@ -983,7 +1046,8 @@ def _bounds(
 
 
 def _last_instant(high: tuple[pd.Timestamp, bool]) -> pd.Timestamp:
-    """Return the last instant an upper bound admits.
+    """
+    This function returns the last instant an upper bound admits.
 
     Args:
         high: The bound and whether it is inclusive.
@@ -999,7 +1063,8 @@ def _filter_dates(
     frame: pd.DataFrame,
     bounds: tuple[pd.Timestamp | None, tuple[pd.Timestamp, bool] | None],
 ) -> pd.DataFrame:
-    """Keep the rows of a tidy frame between the bounds.
+    """
+    This function keeps the rows of a tidy frame between the bounds.
 
     Args:
         frame: A tidy frame.
@@ -1021,7 +1086,8 @@ def _filter_dates(
 
 
 def _period_dates(dates: list[str], frequency: str) -> pd.Series:
-    """Turn service timestamps into the tidy ``date`` of their frequency.
+    """
+    This function turns service timestamps into the tidy ``date`` of their frequency.
 
     Args:
         dates: The ``fechas`` of one series.
@@ -1039,7 +1105,8 @@ def _period_dates(dates: list[str], frequency: str) -> pd.Series:
 
 
 def _to_tidy(payloads: list[dict[str, Any]]) -> pd.DataFrame:
-    """Build the tidy frame from ``listaSeries`` objects.
+    """
+    This function builds the tidy frame from ``listaSeries`` objects.
 
     Args:
         payloads: One object per series.
@@ -1084,7 +1151,8 @@ def _to_tidy(payloads: list[dict[str, Any]]) -> pd.DataFrame:
 
 
 def _to_wide(frame: pd.DataFrame) -> pd.DataFrame:
-    """Pivot a tidy frame to ``date`` plus one column per series code.
+    """
+    This function pivots a tidy frame to ``date`` plus one column per series code.
 
     Args:
         frame: A tidy frame.
@@ -1106,7 +1174,8 @@ def _to_wide(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def _load_existing(existing: pd.DataFrame | str | Path | None) -> pd.DataFrame:
-    """Read the ``existing`` argument into a tidy frame.
+    """
+    This function reads the ``existing`` argument into a tidy frame.
 
     Args:
         existing: A tidy DataFrame, a CSV path, or ``None``.

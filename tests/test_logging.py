@@ -1,23 +1,27 @@
-"""Tests for the library's logging."""
+"""This module tests the library's logging."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import logging
+import logging  # For the package logger
 
-import responses
+import responses  # For mocking the service
 
-from tests.conftest import BASE, EURIBOR_1Y, add_route
+from tests.conftest import (
+    BASE,  # For the service's base URL
+    EURIBOR_1Y,  # For the one-year Euribor code
+    add_route,  # For registering a recorded answer
+)
 
 
 def test_library_is_silent_by_default():
-    """Importing the package only attaches a NullHandler to its logger."""
+    """This function checks that importing the package only attaches a NullHandler to its logger."""
     log = logging.getLogger("bde")
     assert any(isinstance(h, logging.NullHandler) for h in log.handlers)
 
 
 @responses.activate
 def test_requests_and_summaries_are_logged(client, caplog):
-    """Each GET logs its query at DEBUG; each fetch a summary at INFO."""
+    """This function checks that each GET logs its query at DEBUG; each fetch a summary at INFO."""
     add_route("listaSeries", "lista_euribor_30m_en")
     with caplog.at_level(logging.DEBUG, logger="bde"):
         client.get_observations(EURIBOR_1Y, rango="30M")
@@ -30,8 +34,8 @@ def test_requests_and_summaries_are_logged(client, caplog):
 
 @responses.activate
 def test_cache_hits_are_logged(tmp_path, caplog):
-    """A cache hit is logged at DEBUG, with the URL."""
-    from bde import BdEClient
+    """This function checks that a cache hit is logged at DEBUG, with the URL."""
+    from bde import BdEClient  # For a client with an on-disk cache
 
     add_route("listaSeries", "lista_euribor_30m_en")
     client = BdEClient(cache_dir=tmp_path)

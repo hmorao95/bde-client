@@ -1,4 +1,5 @@
-"""Command-line interface for the :mod:`bde` package, powered by python-fire.
+"""
+This module is the command-line interface for the :mod:`bde` package, powered by python-fire.
 
 `Fire <https://github.com/google/python-fire>`_ turns the :class:`BdECLI`
 class into a CLI: each public method becomes a subcommand and its parameters
@@ -32,19 +33,28 @@ Examples:
         bde --lang es latest D_1NBAF472 --log-level info --log-file bde.log
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any  # For type-checking imports and loose Fire values
 
-import requests
-from wrapkit.cli import as_text, run
-from wrapkit.log import configure_logging, package_logger
+import requests  # For the network errors printed as one line
+from wrapkit.cli import (
+    as_text,  # For bounds Fire parsed as numbers
+    run,  # For running Fire with one-line errors
+)
+from wrapkit.log import (
+    configure_logging,  # For the CLI's console and file handlers
+    package_logger,  # For the package logger
+)
 
-from bde.client import DEFAULT_LOOKBACK_DAYS, BdEClient
-from bde.exceptions import BdEError
+from bde.client import (
+    DEFAULT_LOOKBACK_DAYS,  # For the default look-back window
+    BdEClient,  # For the client the commands call
+)
+from bde.exceptions import BdEError  # For the package error printed as one line
 
 if TYPE_CHECKING:
-    from wrapkit.cache import CacheDir
+    from wrapkit.cache import CacheDir  # For the type of the cache folder option
 
 # The package logger (the client logs to it); the CLI attaches its handlers here.
 _log = package_logger("bde")
@@ -59,7 +69,8 @@ _BOOL_FLAGS = ("wide", "no_cache")
 
 
 def _codes(values: tuple[Any, ...]) -> list[str]:
-    """Flatten the positional series codes Fire hands over into a list of text.
+    """
+    This function flattens the positional series codes Fire hands over into a list of text.
 
     Fire reads ``bde latest A,B`` (or ``[A,B]``) as one tuple (list) argument
     rather than two codes, so nested tuples and lists are unpacked.
@@ -80,7 +91,8 @@ def _codes(values: tuple[Any, ...]) -> list[str]:
 
 
 def _lookback_days(value: Any) -> int:
-    """Validate the ``--lookback-days`` flag as a whole number of days.
+    """
+    This function validates the ``--lookback-days`` flag as a whole number of days.
 
     Args:
         value: What Fire parsed (an int, or text it could not read as one).
@@ -98,7 +110,7 @@ def _lookback_days(value: Any) -> int:
 
 
 class BdECLI:
-    """Query the Banco de España statistics web service from the command line."""
+    """This class queries the Banco de España statistics web service from the command line."""
 
     def __init__(
         self,
@@ -109,7 +121,8 @@ class BdECLI:
         cache_dir: str | None = None,
         no_cache: bool = False,
     ) -> None:
-        """Capture options shared by every subcommand and set up logging.
+        """
+        This method captures options shared by every subcommand and sets up logging.
 
         Args:
             lang: Language of descriptions and metadata (``en`` or ``es``).
@@ -132,7 +145,8 @@ class BdECLI:
         self._no_cache = no_cache
 
     def _client(self) -> BdEClient:
-        """Build a client configured with the shared options.
+        """
+        This method builds a client configured with the shared options.
 
         Returns:
             A new :class:`BdEClient`.
@@ -147,7 +161,8 @@ class BdECLI:
         )
 
     def latest(self, *codes: str) -> str:
-        """Show the latest value of one or more series as CSV text.
+        """
+        This method shows the latest value of one or more series as CSV text.
 
         Args:
             *codes: BdE series codes.
@@ -161,7 +176,8 @@ class BdECLI:
         return frame.to_csv(index=False, date_format="%Y-%m-%d")
 
     def metadata(self, *codes: str) -> dict[str, str]:
-        """Show the metadata of one or more series.
+        """
+        This method shows the metadata of one or more series.
 
         Args:
             *codes: BdE series codes.
@@ -188,7 +204,8 @@ class BdECLI:
         end: str | None = None,
         wide: bool = False,
     ) -> str:
-        """Fetch observations and return them as CSV text (printed to stdout).
+        """
+        This method fetches observations and returns them as CSV text (printed to stdout).
 
         Args:
             *codes: BdE series codes.
@@ -220,7 +237,8 @@ class BdECLI:
         end: str | None = None,
         wide: bool = False,
     ) -> str:
-        """Write observations to a CSV file (``bde to-csv PATH CODES...``).
+        """
+        This method writes observations to a CSV file (``bde to-csv PATH CODES...``).
 
         Args:
             output: Destination CSV path.
@@ -253,7 +271,8 @@ class BdECLI:
         end: str | None = None,
         wide: bool = False,
     ) -> str:
-        """Write observations to an Excel workbook (``bde to-excel PATH CODES...``).
+        """
+        This method writes observations to an Excel workbook (``bde to-excel PATH CODES...``).
 
         Args:
             output: Destination ``.xlsx`` path.
@@ -286,7 +305,8 @@ class BdECLI:
         end: str | None = None,
         wide: bool = False,
     ) -> str:
-        """Write observations to a Parquet file (``bde to-parquet PATH CODES...``).
+        """
+        This method writes observations to a Parquet file (``bde to-parquet PATH CODES...``).
 
         Args:
             output: Destination ``.parquet`` path.
@@ -316,7 +336,8 @@ class BdECLI:
         *codes: str,
         lookback_days: int = DEFAULT_LOOKBACK_DAYS,
     ) -> str:
-        """Incrementally update a tidy CSV in place.
+        """
+        This method incrementally updates a tidy CSV in place.
 
         Args:
             path: The CSV to create or extend.
@@ -334,7 +355,8 @@ class BdECLI:
         return f"Added or revised {len(changed)} observations in {path}"
 
     def new_observations(self, existing: str, *codes: str) -> str:
-        """Print (as CSV) only the observations newer than those in a CSV.
+        """
+        This method prints (as CSV) only the observations newer than those in a CSV.
 
         Args:
             existing: A CSV previously written by this library.
@@ -350,7 +372,8 @@ class BdECLI:
 
 
 def main(argv: list[str] | None = None) -> Any:
-    """Entry point for the ``bde`` console script.
+    """
+    This function is the entry point for the ``bde`` console script.
 
     Args:
         argv: Optional argument list; defaults to ``sys.argv`` when ``None``.
@@ -375,7 +398,8 @@ def main(argv: list[str] | None = None) -> Any:
 
 
 def cli() -> None:
-    """Run the ``bde`` console script (and ``python -m bde``).
+    """
+    This function runs the ``bde`` console script (and ``python -m bde``).
 
     The console-script wrapper passes the entry point's return value to
     ``sys.exit``, which would print a command's output a second time, to
