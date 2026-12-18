@@ -37,7 +37,7 @@ Layout:
 - `examples/`: runnable examples (they call the live service).
 
 Shared plumbing comes from [`wrapkit`](https://github.com/hmorao95/wrapkit),
-from PyPI (`wrapkit>=0.8,<0.9` in `pyproject.toml`): the client base class
+from PyPI (`wrapkit>=0.9,<0.10` in `pyproject.toml`): the client base class
 (`wrapkit.client.BaseClient`), the package logger and CLI logging, the CLI runner (`wrapkit.cli.run`, which returns the command's
 value) and `as_text`, the disk cache, retries and the throttle, the tidy
 shape's column order/dtypes/sort, period bounds (`period_start`/`period_end`),
