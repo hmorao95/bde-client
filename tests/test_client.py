@@ -1,27 +1,38 @@
-"""Tests for :class:`bde.BdEClient`: requests, errors, parsing and the tidy shape."""
+"""This module tests :class:`bde.BdEClient`: requests, errors, parsing and the tidy shape."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import datetime as dt
+import datetime as dt  # For the expected dates
 
-import pandas as pd
-import polars as pl
-import pytest
-import requests
-import responses
+import pandas as pd  # For the expected timestamps
+import polars as pl  # For checking the polars frame
+import pytest  # For parameters and raised errors
+import requests  # For sessions and connection errors
+import responses  # For mocking the service
 
-from bde import BdEClient, BdEHTTPError, LatestValue, SeriesInfo, SeriesNotFoundError
-from bde.client import RANGES, TIDY_DIMS, _normalise_codes, _normalise_rango
+from bde import (
+    BdEClient,  # For the client under test
+    BdEHTTPError,  # For the HTTP error
+    LatestValue,  # For the latest-value record
+    SeriesInfo,  # For the series metadata record
+    SeriesNotFoundError,  # For the unknown-series error
+)
+from bde.client import (
+    RANGES,  # For the documented period codes
+    TIDY_DIMS,  # For the tidy dimensions
+    _normalise_codes,  # For the code argument helper
+    _normalise_rango,  # For the period argument helper
+)
 from tests.conftest import (
-    BASE,
-    DEBT,
-    DEFICIT,
-    EURIBOR_1Y,
-    EURIBOR_3M,
-    GOODS,
-    add_route,
-    lista,
-    load,
+    BASE,  # For the service's base URL
+    DEBT,  # For the public-debt code
+    DEFICIT,  # For the deficit code
+    EURIBOR_1Y,  # For the one-year Euribor code
+    EURIBOR_3M,  # For the three-month Euribor code
+    GOODS,  # For the goods-trade code
+    add_route,  # For registering a recorded answer
+    lista,  # For the exact ``listaSeries`` query
+    load,  # For loading a recorded answer
 )
 
 # --------------------------------------------------------------------------- #
@@ -31,18 +42,18 @@ from tests.conftest import (
 
 @pytest.mark.parametrize("lang", ["en", "ES", " es "])
 def test_language_is_normalised(lang):
-    """``lang`` is case-insensitive and stripped."""
+    """This function checks that ``lang`` is case-insensitive and stripped."""
     assert BdEClient(lang=lang, cache_dir=None).lang == lang.strip().lower()
 
 
 def test_unknown_language_raises():
-    """Only English and Spanish exist."""
+    """This function checks that only English and Spanish exist."""
     with pytest.raises(ValueError, match="lang must be one of en, es"):
         BdEClient(lang="fr")
 
 
 def test_context_manager_closes_owned_session(monkeypatch):
-    """Leaving the ``with`` block closes the session the client created."""
+    """This function checks that leaving the ``with`` block closes the session the client created."""
     closed: list[bool] = []
     client = BdEClient(cache_dir=None)
     monkeypatch.setattr(client._session, "close", lambda: closed.append(True))
@@ -52,7 +63,7 @@ def test_context_manager_closes_owned_session(monkeypatch):
 
 
 def test_borrowed_session_is_left_open(monkeypatch):
-    """A session passed in belongs to the caller and is not closed."""
+    """This function checks that a session passed in belongs to the caller and is not closed."""
     session = requests.Session()
     closed: list[bool] = []
     monkeypatch.setattr(session, "close", lambda: closed.append(True))
@@ -62,12 +73,12 @@ def test_borrowed_session_is_left_open(monkeypatch):
 
 
 def test_repr_shows_language_and_timeout():
-    """``repr`` names the language and the timeout."""
+    """This function checks that ``repr`` names the language and the timeout."""
     assert repr(BdEClient(lang="es", timeout=5)) == "BdEClient(lang='es', timeout=5)"
 
 
 def test_throttle_is_shared_by_host_and_port():
-    """Clients of one host share a budget; the port is part of the host."""
+    """This function checks that clients of one host share a budget; the port is part of the host."""
     assert BdEClient()._throttle_key() == "app.bde.es"
     local = BdEClient(base_url="http://localhost:8080/api/")
     assert local.base_url == "http://localhost:8080/api"
@@ -76,7 +87,7 @@ def test_throttle_is_shared_by_host_and_port():
 
 @responses.activate
 def test_user_agent_of_a_callers_session_is_kept():
-    """A caller's own User-Agent is kept; requests' stock one is replaced."""
+    """This function checks that a caller's own User-Agent is kept; requests' stock one is replaced."""
     add_route("favoritas", "favoritas_en")
     add_route("favoritas", "favoritas_en")
     session = requests.Session()
@@ -90,7 +101,7 @@ def test_user_agent_of_a_callers_session_is_kept():
 
 @responses.activate
 def test_connection_error_keeps_its_type(client):
-    """A dropped connection, once retries are spent, keeps its requests type."""
+    """This function checks that a dropped connection, once retries are spent, keeps its requests type."""
     for _ in range(5):
         responses.get(f"{BASE}/favoritas", body=requests.ConnectionError("down"))
     with pytest.raises(requests.ConnectionError, match="down"):
@@ -108,13 +119,13 @@ def test_connection_error_keeps_its_type(client):
     ],
 )
 def test_codes_are_normalised(codes, expected):
-    """Codes are split on commas, stripped and de-duplicated in order."""
+    """This function checks that codes are split on commas, stripped and de-duplicated in order."""
     assert _normalise_codes(codes) == expected
 
 
 @pytest.mark.parametrize("codes", ["", " , ", []])
 def test_no_codes_raises(codes):
-    """At least one code is required."""
+    """This function checks that at least one code is required."""
     with pytest.raises(ValueError, match="at least one"):
         _normalise_codes(codes)
 
@@ -124,19 +135,19 @@ def test_no_codes_raises(codes):
     [(None, None), ("max", "MAX"), ("30m", "30M"), (2024, "2024"), (" 36M ", "36M")],
 )
 def test_rango_is_normalised(rango, expected):
-    """Period codes are upper-cased (the service is case-sensitive)."""
+    """This function checks that period codes are upper-cased (the service is case-sensitive)."""
     assert _normalise_rango(rango) == expected
 
 
 @pytest.mark.parametrize("rango", ["24M", "20245", "all", 99])
 def test_bad_rango_raises(rango):
-    """Unknown period codes fail before any request."""
+    """This function checks that unknown period codes fail before any request."""
     with pytest.raises(ValueError, match="rango must be"):
         _normalise_rango(rango)
 
 
 def test_ranges_match_the_documentation():
-    """The documented period codes."""
+    """This function checks the documented period codes."""
     assert RANGES == ("3M", "12M", "36M", "30M", "60M", "MAX")
 
 
@@ -147,7 +158,7 @@ def test_ranges_match_the_documentation():
 
 @responses.activate
 def test_get_latest(client):
-    """The latest values are parsed, in the requested order."""
+    """This function checks that the latest values are parsed, in the requested order."""
     add_route(
         "favoritas",
         "favoritas_en",
@@ -169,7 +180,7 @@ def test_get_latest(client):
 
 @responses.activate
 def test_get_latest_reports_unknown_codes(client):
-    """An unknown code (HTTP 200, ``errNum`` 404 entry) raises."""
+    """This function checks that an unknown code (HTTP 200, ``errNum`` 404 entry) raises."""
     add_route("favoritas", "favoritas_missing")
     with pytest.raises(SeriesNotFoundError) as info:
         client.get_latest(f"{EURIBOR_1Y},NOPE_XYZ")
@@ -179,7 +190,7 @@ def test_get_latest_reports_unknown_codes(client):
 
 @responses.activate
 def test_latest_frame(client):
-    """The latest values as a frame, one row per series."""
+    """This function checks the latest values as a frame, one row per series."""
     add_route("favoritas", "favoritas_en")
     frame = client.latest_frame([EURIBOR_1Y, EURIBOR_3M])
 
@@ -207,7 +218,7 @@ def test_latest_frame(client):
 
 @responses.activate
 def test_special_characters_are_percent_encoded(client):
-    """``#`` goes out as ``%23``, ``%`` as ``%25`` and the comma as ``%2C``."""
+    """This function checks that ``#`` goes out as ``%23``, ``%`` as ``%25`` and the comma as ``%2C``."""
     add_route("favoritas", "favoritas_en")
     client.get_latest(["A#1", "B%2"])
 
@@ -218,7 +229,7 @@ def test_special_characters_are_percent_encoded(client):
 
 @responses.activate
 def test_gzip_answers_are_decoded(client):
-    """The service answers with ``Content-Encoding: gzip``; it is decoded."""
+    """This function checks that the service answers with ``Content-Encoding: gzip``; it is decoded."""
     add_route("favoritas", "favoritas_en")
     latest = client.get_latest([EURIBOR_1Y, EURIBOR_3M])
 
@@ -230,7 +241,7 @@ def test_gzip_answers_are_decoded(client):
 
 @responses.activate
 def test_accents_survive_gzip(client):
-    """UTF-8 text such as Spanish accents decodes correctly."""
+    """This function checks that UTF-8 text such as Spanish accents decodes correctly."""
     add_route(
         "listaSeries", "lista_euribor_30m_es", params=lista(EURIBOR_1Y, idioma="es")
     )
@@ -244,7 +255,7 @@ def test_accents_survive_gzip(client):
 
 @responses.activate
 def test_unknown_series_raises_series_not_found(client):
-    """The 412 answer naming an unknown code becomes SeriesNotFoundError."""
+    """This function checks that the 412 answer naming an unknown code becomes SeriesNotFoundError."""
     add_route("listaSeries", "error_series_missing", status=412)
     with pytest.raises(SeriesNotFoundError) as info:
         client.get_metadata("NOPE_XYZ")
@@ -253,7 +264,7 @@ def test_unknown_series_raises_series_not_found(client):
 
 @responses.activate
 def test_other_validation_errors_raise_http_error(client):
-    """Other 412 answers carry the service's message."""
+    """This function checks that other 412 answers carry the service's message."""
     add_route("listaSeries", "error_range", status=412)
     with pytest.raises(BdEHTTPError) as info:
         client.get_series_raw(EURIBOR_3M, rango="60M")
@@ -264,7 +275,7 @@ def test_other_validation_errors_raise_http_error(client):
 
 @responses.activate
 def test_html_error_page_raises_http_error(client):
-    """A 400 HTML page is reported with a short slice of its text."""
+    """This function checks that a 400 HTML page is reported with a short slice of its text."""
     responses.get(
         f"{BASE}/listaSeries",
         body="<html><head><title>Banco de Espa&ntilde;a</title></head>\n<body>Error</body></html>",
@@ -280,7 +291,7 @@ def test_html_error_page_raises_http_error(client):
 
 @responses.activate
 def test_error_without_message(client):
-    """A JSON error body without messages still raises cleanly."""
+    """This function checks that a JSON error body without messages still raises cleanly."""
     add_route("listaSeries", {"errNum": 500}, status=404)
     with pytest.raises(BdEHTTPError, match=r"\[404\]$"):
         client.get_metadata(EURIBOR_1Y)
@@ -288,7 +299,7 @@ def test_error_without_message(client):
 
 @responses.activate
 def test_non_json_success_raises(client):
-    """A 200 answer that is not JSON is a ValueError."""
+    """This function checks that a 200 answer that is not JSON is a ValueError."""
     responses.get(f"{BASE}/favoritas", body="<html></html>", status=200)
     with pytest.raises(ValueError, match="not JSON"):
         client.get_latest(EURIBOR_1Y)
@@ -296,7 +307,7 @@ def test_non_json_success_raises(client):
 
 @responses.activate
 def test_unexpected_shape_raises(client):
-    """A JSON object where a list is expected is a ValueError."""
+    """This function checks that a JSON object where a list is expected is a ValueError."""
     add_route("favoritas", {"serie": EURIBOR_1Y})
     with pytest.raises(ValueError, match="expected a list of objects"):
         client.get_latest(EURIBOR_1Y)
@@ -304,7 +315,7 @@ def test_unexpected_shape_raises(client):
 
 @responses.activate
 def test_transient_errors_are_retried(client, sleeps):
-    """A 503 is retried, then the answer is used."""
+    """This function checks that a 503 is retried, then the answer is used."""
     responses.get(f"{BASE}/favoritas", status=503)
     add_route("favoritas", "favoritas_en")
 
@@ -319,7 +330,7 @@ def test_transient_errors_are_retried(client, sleeps):
 
 @responses.activate
 def test_get_metadata(client):
-    """Metadata comes from one listaSeries request with the default range."""
+    """This function checks that metadata comes from one listaSeries request with the default range."""
     add_route("listaSeries", "lista_goods_2024_en", params=lista(GOODS))
     info = client.get_metadata(GOODS)[0]
 
@@ -339,7 +350,7 @@ def test_get_metadata(client):
 
 @responses.activate
 def test_get_metadata_keeps_requested_order(client):
-    """Several codes come back in the order asked for."""
+    """This function checks that several codes come back in the order asked for."""
     add_route("listaSeries", "lista_debt_deficit_2024_en")
     infos = client.get_metadata([DEFICIT, DEBT])
     assert [i.code for i in infos] == [DEFICIT, DEBT]
@@ -352,7 +363,7 @@ def test_get_metadata_keeps_requested_order(client):
 
 @responses.activate
 def test_observations_tidy_shape(client):
-    """A monthly series in the tidy shape, oldest first."""
+    """This function checks a monthly series in the tidy shape, oldest first."""
     add_route("listaSeries", "lista_euribor_max_en", params=lista(EURIBOR_1Y, "MAX"))
     frame = client.get_observations(EURIBOR_1Y)
 
@@ -372,7 +383,7 @@ def test_observations_tidy_shape(client):
 
 @responses.activate
 def test_observations_quarterly_dates_are_quarter_starts(client):
-    """Quarterly dates are the first day of the quarter."""
+    """This function checks that quarterly dates are the first day of the quarter."""
     add_route("listaSeries", "lista_goods_2024_en", params=lista(GOODS, "2024"))
     frame = client.get_observations(GOODS, rango=2024)
 
@@ -388,7 +399,7 @@ def test_observations_quarterly_dates_are_quarter_starts(client):
 
 @responses.activate
 def test_observations_several_series_sorted_by_code(client):
-    """Several series stack, sorted by series code then date."""
+    """This function checks that several series stack, sorted by series code then date."""
     add_route(
         "listaSeries",
         "lista_debt_deficit_2024_en",
@@ -402,7 +413,7 @@ def test_observations_several_series_sorted_by_code(client):
 
 @responses.activate
 def test_unit_falls_back_to_symbol(client):
-    """Without a "Units" entry the symbol is the unit."""
+    """This function checks that without a "Units" entry the symbol is the unit."""
     payload = load("lista_goods_2024_en")
     payload[0]["informacion"] = [
         i for i in payload[0]["informacion"] if i["titulo"] != "Units"
@@ -414,7 +425,7 @@ def test_unit_falls_back_to_symbol(client):
 
 @responses.activate
 def test_daily_max_is_assembled_year_by_year(client):
-    """Daily series refuse MAX: the client fetches one year per request."""
+    """This function checks that daily series refuse MAX: the client fetches one year per request."""
     add_route("listaSeries", "error_range", params=lista(EURIBOR_3M, "MAX"), status=412)
     add_route(
         "favoritas", "favoritas_daily", params={"idioma": "en", "series": EURIBOR_3M}
@@ -446,7 +457,7 @@ def test_daily_max_is_assembled_year_by_year(client):
 
 @responses.activate
 def test_mixed_frequencies_with_max(client):
-    """Non-daily series take one MAX request; daily ones are fetched by year."""
+    """This function checks that non-daily series take one MAX request; daily ones are fetched by year."""
     add_route(
         "listaSeries",
         "error_range",
@@ -468,7 +479,7 @@ def test_mixed_frequencies_with_max(client):
 
 @responses.activate
 def test_get_series_raw_assembles_daily(client):
-    """The raw objects of a daily MAX hold every year, newest first."""
+    """This function checks that the raw objects of a daily MAX hold every year, newest first."""
     add_route("listaSeries", "error_range", params=lista(EURIBOR_3M, "MAX"), status=412)
     add_route("favoritas", "favoritas_daily")
     payload = load("lista_euribor3m_2026_en")
@@ -486,7 +497,7 @@ def test_get_series_raw_assembles_daily(client):
 
 @responses.activate
 def test_max_errors_other_than_the_range_propagate(client):
-    """Only the refused-range answer triggers the daily fallback."""
+    """This function checks that only the refused-range answer triggers the daily fallback."""
     add_route("listaSeries", "error_series_missing", status=412)
     with pytest.raises(SeriesNotFoundError):
         client.get_observations("NOPE_XYZ")
@@ -497,7 +508,7 @@ def test_max_errors_other_than_the_range_propagate(client):
 
 @responses.activate
 def test_get_series_raw_passes_the_range(client):
-    """A period code goes to the service unchanged (upper-cased)."""
+    """This function checks that a period code goes to the service unchanged (upper-cased)."""
     add_route("listaSeries", "lista_euribor_30m_en", params=lista(EURIBOR_1Y, "30M"))
     raw = client.get_series_raw(EURIBOR_1Y, rango="30m")
     assert len(raw[0]["fechas"]) == 31
@@ -505,7 +516,7 @@ def test_get_series_raw_passes_the_range(client):
 
 @responses.activate
 def test_default_range(client):
-    """``rango=None`` leaves the parameter out."""
+    """This function checks that ``rango=None`` leaves the parameter out."""
     add_route("listaSeries", "lista_euribor_30m_en", params=lista(EURIBOR_1Y))
     frame = client.get_observations(EURIBOR_1Y, rango=None)
     assert len(frame) == 31
@@ -523,7 +534,7 @@ def test_default_range(client):
 )
 @responses.activate
 def test_date_bounds(client, start, end, first, last, rows):
-    """A period bound covers the whole period; a full date is inclusive."""
+    """This function checks that a period bound covers the whole period; a full date is inclusive."""
     add_route("listaSeries", "lista_euribor_30m_en")
     frame = client.get_observations(EURIBOR_1Y, rango="30M", start=start, end=end)
 
@@ -533,14 +544,14 @@ def test_date_bounds(client, start, end, first, last, rows):
 
 
 def test_bad_bound_raises(client):
-    """A bound that is not a date fails before any request."""
+    """This function checks that a bound that is not a date fails before any request."""
     with pytest.raises(ValueError, match="Cannot parse"):
         client.get_observations(EURIBOR_1Y, start="soon")
 
 
 @responses.activate
 def test_wide(client):
-    """``wide=True`` gives one column per series code."""
+    """This function checks that ``wide=True`` gives one column per series code."""
     add_route("listaSeries", "lista_debt_deficit_2024_en")
     frame = client.get_observations([DEBT, DEFICIT], rango="2024", wide=True)
 
@@ -551,7 +562,7 @@ def test_wide(client):
 
 @responses.activate
 def test_wide_empty(client):
-    """An empty result pivots to a bare date column."""
+    """This function checks that an empty result pivots to a bare date column."""
     add_route("listaSeries", "lista_euribor_30m_en")
     frame = client.get_observations(EURIBOR_1Y, rango="30M", start="2030", wide=True)
     assert frame.columns.tolist() == ["date"]
@@ -560,7 +571,7 @@ def test_wide_empty(client):
 
 @responses.activate
 def test_as_polars(client):
-    """``as_polars=True`` returns a polars frame."""
+    """This function checks that ``as_polars=True`` returns a polars frame."""
     add_route("listaSeries", "lista_goods_2024_en")
     frame = client.get_observations(GOODS, rango="2024", as_polars=True)
     assert isinstance(frame, pl.DataFrame)
@@ -570,7 +581,7 @@ def test_as_polars(client):
 
 @responses.activate
 def test_series_without_observations(client):
-    """A series with no dates gives an empty tidy frame."""
+    """This function checks that a series with no dates gives an empty tidy frame."""
     payload = load("lista_goods_2024_en")
     payload[0]["fechas"], payload[0]["valores"] = [], []
     add_route("listaSeries", payload)
@@ -582,7 +593,7 @@ def test_series_without_observations(client):
 
 @responses.activate
 def test_mismatched_dates_and_values_raise(client):
-    """A malformed answer (dates and values differ in length) is an error."""
+    """This function checks that a malformed answer (dates and values differ in length) is an error."""
     payload = load("lista_goods_2024_en")
     payload[0]["valores"] = payload[0]["valores"][:2]
     add_route("listaSeries", payload)
@@ -592,7 +603,7 @@ def test_mismatched_dates_and_values_raise(client):
 
 @responses.activate
 def test_bad_date_raises(client):
-    """A date that is not ISO is reported."""
+    """This function checks that a date that is not ISO is reported."""
     payload = load("lista_goods_2024_en")
     payload[0]["fechas"][0] = "Q4 2024"
     add_route("listaSeries", payload)

@@ -1,11 +1,12 @@
-"""A runnable tour of bde-client (calls the live BdE web service).
+"""
+This module is a runnable tour of bde-client (calls the live BdE web service).
 
 Run with ``uv run python examples/quickstart.py``.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-from bde import BdEClient
+from bde import BdEClient  # For the client the tour uses
 
 EURIBOR_1Y = "D_1NBAF472"  # one-year Euribor, monthly
 EURIBOR_3M = "D_DNBAD172"  # three-month Euribor, daily

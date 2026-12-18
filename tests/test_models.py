@@ -1,23 +1,33 @@
-"""Tests for the data models built from recorded answers."""
+"""This module tests the data models built from recorded answers."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import datetime as dt
+import datetime as dt  # For the expected dates
 
-import pytest
+import pytest  # For parameters and raised errors
 
-from bde.models import FREQUENCIES, LatestValue, SeriesInfo, _count, api_date
-from tests.conftest import EURIBOR_1Y, EURIBOR_3M, load
+from bde.models import (
+    FREQUENCIES,  # For the frequency codes
+    LatestValue,  # For the latest-value record
+    SeriesInfo,  # For the series metadata record
+    _count,  # For parsing observation counts
+    api_date,  # For reading service timestamps
+)
+from tests.conftest import (
+    EURIBOR_1Y,  # For the one-year Euribor code
+    EURIBOR_3M,  # For the three-month Euribor code
+    load,  # For loading a recorded answer
+)
 
 
 def test_api_date_takes_the_calendar_day():
-    """The time of day (09:15 or 08:15 UTC) is dropped."""
+    """This function checks that the time of day (09:15 or 08:15 UTC) is dropped."""
     assert api_date("2026-10-01T08:15:00Z") == dt.date(2026, 10, 1)
     assert api_date("2026-11-01T09:15:00Z") == dt.date(2026, 11, 1)
 
 
 def test_api_date_rejects_other_text():
-    """Text that does not start with an ISO date raises."""
+    """This function checks that text that does not start with an ISO date raises."""
     with pytest.raises(ValueError, match="Unexpected date"):
         api_date("Nov 2026")
 
@@ -34,12 +44,12 @@ def test_api_date_rejects_other_text():
     ],
 )
 def test_count(text, expected):
-    """Observation counts use dots or commas as thousands separators."""
+    """This function checks that observation counts use dots or commas as thousands separators."""
     assert _count(text) == expected
 
 
 def test_latest_value_from_dict():
-    """A ``favoritas`` entry maps to a LatestValue."""
+    """This function checks that a ``favoritas`` entry maps to a LatestValue."""
     entry = load("favoritas_en")[1]
     value = LatestValue.from_dict(entry)
 
@@ -50,7 +60,7 @@ def test_latest_value_from_dict():
 
 
 def test_latest_value_tolerates_missing_value():
-    """A null value and missing decimals stay ``None``."""
+    """This function checks that a null value and missing decimals stay ``None``."""
     entry = dict(load("favoritas_en")[0], valor=None)
     del entry["decimales"]
     value = LatestValue.from_dict(entry)
@@ -59,7 +69,7 @@ def test_latest_value_tolerates_missing_value():
 
 
 def test_series_info_english():
-    """The English ``informacion`` titles are read."""
+    """This function checks that the English ``informacion`` titles are read."""
     info = SeriesInfo.from_dict(load("lista_euribor_30m_en")[0])
 
     assert info.code == EURIBOR_1Y
@@ -75,7 +85,7 @@ def test_series_info_english():
 
 
 def test_series_info_spanish():
-    """The Spanish titles are read too."""
+    """This function checks that the Spanish titles are read too."""
     info = SeriesInfo.from_dict(load("lista_euribor_30m_es")[0])
 
     assert info.units == "Porcentaje"
@@ -85,14 +95,14 @@ def test_series_info_spanish():
 
 
 def test_series_info_daily_count_has_thousands_separator():
-    """The daily series' count reads "10.208" in English."""
+    """This function checks that the daily series' count reads "10.208" in English."""
     info = SeriesInfo.from_dict(load("lista_euribor3m_2026_en")[0])
     assert info.n_observations is not None
     assert info.n_observations > 10_000
 
 
 def test_series_info_minimal():
-    """Missing optional fields default sensibly."""
+    """This function checks that missing optional fields default sensibly."""
     info = SeriesInfo.from_dict({"serie": "X", "codFrecuencia": "S"})
 
     assert not info.description
@@ -104,7 +114,7 @@ def test_series_info_minimal():
 
 
 def test_frequencies():
-    """The documented frequency codes."""
+    """This function checks the documented frequency codes."""
     assert FREQUENCIES == {
         "D": "daily",
         "M": "monthly",

@@ -1,4 +1,5 @@
-"""Typed data models for the BdE statistics web service.
+"""
+This module holds the typed data models for the BdE statistics web service.
 
 These are thin, immutable views over the JSON the service returns. Each model
 keeps the raw payload in :attr:`raw` so callers can reach fields that are not
@@ -6,13 +7,13 @@ surfaced as attributes. Text is HTML-unescaped (the service sends symbols such
 as ``M&euro;``).
 """
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import datetime as dt
-import html
-import re
-from dataclasses import dataclass, field
-from typing import Any
+import datetime as dt  # For the dates of the records
+import html  # For unescaping the service's HTML entities
+import re  # For the link pattern in the metadata
+from dataclasses import dataclass, field  # For the frozen records
+from typing import Any  # For the raw JSON payloads
 
 # Frequency codes of ``codFrecuencia`` and their names.
 FREQUENCIES = {"D": "daily", "M": "monthly", "Q": "quarterly", "A": "annual"}
@@ -28,7 +29,8 @@ _HREF = re.compile(r"""href\s*=\s*['"]([^'"]+)['"]""", re.IGNORECASE)
 
 
 def api_date(value: str) -> dt.date:
-    """Read a service timestamp such as ``2026-11-01T09:15:00Z`` as a date.
+    """
+    This function reads a service timestamp such as ``2026-11-01T09:15:00Z`` as a date.
 
     Every timestamp carries the same morning time of day (09:15 or 08:15 UTC,
     depending on daylight saving), so the calendar date is the leading
@@ -52,7 +54,8 @@ def api_date(value: str) -> dt.date:
 
 
 def _text(value: object) -> str:
-    """Return ``value`` as unescaped text (``None`` becomes ``""``).
+    """
+    This function returns ``value`` as unescaped text (``None`` becomes ``""``).
 
     Args:
         value: A JSON string (or ``None``).
@@ -64,7 +67,8 @@ def _text(value: object) -> str:
 
 
 def _lookup(info: dict[str, str], titles: tuple[str, ...]) -> str | None:
-    """Return the first ``informacion`` entry whose title is one of ``titles``.
+    """
+    This function returns the first ``informacion`` entry whose title is one of ``titles``.
 
     Args:
         info: The entries as ``{title: description}``.
@@ -77,7 +81,8 @@ def _lookup(info: dict[str, str], titles: tuple[str, ...]) -> str | None:
 
 
 def _count(text: str | None) -> int | None:
-    """Parse an observation count such as ``"10.208"`` or ``"335"``.
+    """
+    This function parses an observation count such as ``"10.208"`` or ``"335"``.
 
     The English answer writes thousands with a dot (``10.208``), so every dot
     and comma is a separator, never a decimal point.
@@ -94,7 +99,7 @@ def _count(text: str | None) -> int | None:
 
 @dataclass(frozen=True, slots=True)
 class LatestValue:
-    """The latest published value of one series (``favoritas`` request)."""
+    """This class holds the latest published value of one series (``favoritas`` request)."""
 
     code: str
     short_description: str
@@ -108,7 +113,8 @@ class LatestValue:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> LatestValue:
-        """Build a :class:`LatestValue` from one ``favoritas`` entry.
+        """
+        This method builds a :class:`LatestValue` from one ``favoritas`` entry.
 
         Args:
             data: One object of the ``favoritas`` answer.
@@ -134,7 +140,7 @@ class LatestValue:
 
 @dataclass(frozen=True, slots=True)
 class SeriesInfo:
-    """Metadata describing one BdE series (``listaSeries`` request)."""
+    """This class holds the metadata describing one BdE series (``listaSeries`` request)."""
 
     code: str
     description: str
@@ -153,7 +159,8 @@ class SeriesInfo:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SeriesInfo:
-        """Build a :class:`SeriesInfo` from one ``listaSeries`` entry.
+        """
+        This method builds a :class:`SeriesInfo` from one ``listaSeries`` entry.
 
         The ``informacion`` list (title and description pairs, the web app's
         Information tab) becomes :attr:`info`; the units, source and number of
@@ -194,5 +201,5 @@ class SeriesInfo:
 
     @property
     def frequency_name(self) -> str:
-        """The frequency in words (``"monthly"``), or the raw code if unknown."""
+        """This method returns the frequency in words (``"monthly"``), or the raw code if unknown."""
         return FREQUENCIES.get(self.frequency, self.frequency)

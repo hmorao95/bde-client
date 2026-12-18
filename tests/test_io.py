@@ -1,13 +1,18 @@
-"""Tests for the file writers and the incremental helpers."""
+"""This module tests the file writers and the incremental helpers."""
 
-from __future__ import annotations
+from __future__ import annotations  # For postponed evaluation of annotations
 
-import openpyxl
-import pandas as pd
-import pytest
-import responses
+import openpyxl  # For opening the written workbook
+import pandas as pd  # For reading the written files
+import pytest  # For approximations and raised errors
+import responses  # For mocking the service
 
-from tests.conftest import EURIBOR_1Y, GOODS, add_route, load
+from tests.conftest import (
+    EURIBOR_1Y,  # For the one-year Euribor code
+    GOODS,  # For the goods-trade code
+    add_route,  # For registering a recorded answer
+    load,  # For loading a recorded answer
+)
 
 # --------------------------------------------------------------------------- #
 # Writers
@@ -16,7 +21,7 @@ from tests.conftest import EURIBOR_1Y, GOODS, add_route, load
 
 @responses.activate
 def test_to_csv(client, tmp_path):
-    """``to_csv`` writes the tidy shape without an index."""
+    """This function checks that ``to_csv`` writes the tidy shape without an index."""
     add_route("listaSeries", "lista_goods_2024_en")
     path = tmp_path / "goods.csv"
 
@@ -34,7 +39,7 @@ def test_to_csv(client, tmp_path):
 
 @responses.activate
 def test_to_csv_wide(client, tmp_path):
-    """``wide=True`` writes one column per code."""
+    """This function checks that ``wide=True`` writes one column per code."""
     add_route("listaSeries", "lista_goods_2024_en")
     path = tmp_path / "goods.csv"
     client.to_csv(path, GOODS, rango="2024", wide=True)
@@ -43,7 +48,7 @@ def test_to_csv_wide(client, tmp_path):
 
 @responses.activate
 def test_to_excel(client, tmp_path):
-    """``to_excel`` writes a ``data`` sheet."""
+    """This function checks that ``to_excel`` writes a ``data`` sheet."""
     add_route("listaSeries", "lista_goods_2024_en")
     path = tmp_path / "goods.xlsx"
 
@@ -55,7 +60,7 @@ def test_to_excel(client, tmp_path):
 
 @responses.activate
 def test_to_parquet(client, tmp_path):
-    """``to_parquet`` round-trips the tidy shape."""
+    """This function checks that ``to_parquet`` round-trips the tidy shape."""
     add_route("listaSeries", "lista_goods_2024_en")
     path = client.to_parquet(tmp_path / "goods.parquet", GOODS, rango="2024")
 
@@ -70,12 +75,12 @@ def test_to_parquet(client, tmp_path):
 
 
 def _serve_max(payload=None):
-    """Serve the monthly MAX answer (or a variant) for every listaSeries call."""
+    """This function serves the monthly MAX answer (or a variant) for every listaSeries call."""
     add_route("listaSeries", payload or "lista_euribor_max_en")
 
 
 def _drop_latest(months: int):
-    """Return the MAX answer without its newest ``months`` observations."""
+    """This function returns the MAX answer without its newest ``months`` observations."""
     payload = load("lista_euribor_max_en")
     payload[0]["fechas"] = payload[0]["fechas"][months:]
     payload[0]["valores"] = payload[0]["valores"][months:]
@@ -84,7 +89,7 @@ def _drop_latest(months: int):
 
 @responses.activate
 def test_update_csv_first_run_writes_everything(client, tmp_path):
-    """Without a file, the full history is written."""
+    """This function checks that without a file, the full history is written."""
     _serve_max()
     path = tmp_path / "rates.csv"
 
@@ -95,20 +100,20 @@ def test_update_csv_first_run_writes_everything(client, tmp_path):
 
 
 def test_update_csv_needs_codes_first_time(client, tmp_path):
-    """The first run cannot infer which series to fetch."""
+    """This function checks that the first run cannot infer which series to fetch."""
     with pytest.raises(ValueError, match="Provide series codes"):
         client.update_csv(tmp_path / "rates.csv")
 
 
 def test_update_csv_rejects_negative_lookback(client, tmp_path):
-    """``lookback_days`` must not be negative."""
+    """This function checks that ``lookback_days`` must not be negative."""
     with pytest.raises(ValueError, match="lookback_days"):
         client.update_csv(tmp_path / "rates.csv", EURIBOR_1Y, lookback_days=-1)
 
 
 @responses.activate
 def test_update_csv_appends_new_months(client, tmp_path):
-    """A later run adds only the new months and leaves the rest."""
+    """This function checks that a later run adds only the new months and leaves the rest."""
     path = tmp_path / "rates.csv"
     _serve_max(_drop_latest(2))
     client.update_csv(path, EURIBOR_1Y)
@@ -125,7 +130,7 @@ def test_update_csv_appends_new_months(client, tmp_path):
 
 @responses.activate
 def test_update_csv_picks_up_revisions(client, tmp_path):
-    """A revised value inside the look-back window overwrites the stored one."""
+    """This function checks that a revised value inside the look-back window overwrites the stored one."""
     path = tmp_path / "rates.csv"
     _serve_max()
     client.update_csv(path, EURIBOR_1Y)
@@ -145,7 +150,7 @@ def test_update_csv_picks_up_revisions(client, tmp_path):
 
 @responses.activate
 def test_update_csv_ignores_revisions_outside_the_window(client, tmp_path):
-    """With ``lookback_days=0`` an older revised value is left alone."""
+    """This function checks that with ``lookback_days=0`` an older revised value is left alone."""
     path = tmp_path / "rates.csv"
     _serve_max()
     client.update_csv(path, EURIBOR_1Y)
@@ -159,7 +164,7 @@ def test_update_csv_ignores_revisions_outside_the_window(client, tmp_path):
 
 @responses.activate
 def test_update_csv_no_change_leaves_file(client, tmp_path):
-    """When nothing is new or revised, the file is not rewritten."""
+    """This function checks that when nothing is new or revised, the file is not rewritten."""
     path = tmp_path / "rates.csv"
     _serve_max()
     client.update_csv(path, EURIBOR_1Y)
@@ -171,7 +176,7 @@ def test_update_csv_no_change_leaves_file(client, tmp_path):
 
 @responses.activate
 def test_update_csv_adds_a_new_series_in_full(client, tmp_path):
-    """A code not yet in the file is added with its whole history."""
+    """This function checks that a code not yet in the file is added with its whole history."""
     path = tmp_path / "rates.csv"
     _serve_max()
     client.update_csv(path, EURIBOR_1Y)
@@ -187,7 +192,7 @@ def test_update_csv_adds_a_new_series_in_full(client, tmp_path):
 
 @responses.activate
 def test_update_csv_on_empty_file(client, tmp_path):
-    """A zero-byte file counts as no stored data."""
+    """This function checks that a zero-byte file counts as no stored data."""
     path = tmp_path / "rates.csv"
     path.write_text("")
     _serve_max()
@@ -196,7 +201,7 @@ def test_update_csv_on_empty_file(client, tmp_path):
 
 
 def test_existing_needs_tidy_columns(client, tmp_path):
-    """A CSV that is not in the tidy shape is rejected."""
+    """This function checks that a CSV that is not in the tidy shape is rejected."""
     path = tmp_path / "other.csv"
     path.write_text("a,b\n1,2\n")
     with pytest.raises(ValueError, match="missing required column"):
@@ -205,7 +210,7 @@ def test_existing_needs_tidy_columns(client, tmp_path):
 
 @responses.activate
 def test_new_observations_from_frame(client):
-    """Only rows after each series' last stored date are returned."""
+    """This function checks that only rows after each series' last stored date are returned."""
     _serve_max(_drop_latest(3))
     have = client.get_observations(EURIBOR_1Y)
     responses.reset()
@@ -222,6 +227,6 @@ def test_new_observations_from_frame(client):
 
 @responses.activate
 def test_new_observations_first_run(client):
-    """With nothing stored, everything is new."""
+    """This function checks that with nothing stored, everything is new."""
     _serve_max()
     assert len(client.new_observations(None, EURIBOR_1Y)) == 335
