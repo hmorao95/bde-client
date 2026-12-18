@@ -1,6 +1,6 @@
 [project]
 name = "bde-client"
-version = "0.1.0"
+version = "0.2.0"
 description = "A typed Python wrapper for the Banco de España (BdE) statistics web service."
 readme = "README.md"
 requires-python = ">=3.12"
