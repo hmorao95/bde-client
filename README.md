@@ -154,7 +154,10 @@ later runs re-check, per series, the observations from `lookback_days` (730,
 two years, by default) before the last stored date, append new dates and
 overwrite values the BdE has revised. Older history is kept as stored; series
 not yet in the file are added in full; if nothing changed, the file is not
-touched.
+touched. The update is wrapkit's `update_frame`: the file is sorted by series,
+description and date and has the same bytes on every run, and a stored file
+with columns other than the tidy ones raises
+`wrapkit.incremental.SchemaChangeError` instead of being rewritten.
 
 ```python
 client = BdEClient()

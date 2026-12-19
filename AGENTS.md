@@ -41,8 +41,8 @@ from PyPI (`wrapkit>=0.11,<0.12` in `pyproject.toml`): the client base class
 (`wrapkit.client.BaseClient`), the package logger and CLI logging, the CLI runner (`wrapkit.cli.run`, which returns the command's
 value) and `as_text`, the disk cache, retries and the throttle, the tidy
 shape's column order/dtypes/sort, period bounds (`period_start`/`period_end`),
-polars conversion, the incremental helpers (`read_existing`, `select_new`,
-`upsert`) and every file write (`wrapkit.io.write_frame`; write files only
+polars conversion, the incremental helpers (`read_existing`, and `update_frame`
+for `update_csv`) and every file write (`wrapkit.io.write_frame`; write files only
 through it). Fix shared bugs there, release it to PyPI, then raise the bound
 here. These stay here: request building, the daily `MAX` year loop, response
 parsing, the tidy `date` rule and the inclusive full-date `end` bound.
