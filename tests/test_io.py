@@ -6,6 +6,7 @@ import openpyxl  # For opening the written workbook
 import pandas as pd  # For reading the written files
 import pytest  # For approximations and raised errors
 import responses  # For mocking the service
+from wrapkit.incremental import SchemaChangeError  # For the column-change error
 
 from tests.conftest import (
     EURIBOR_1Y,  # For the one-year Euribor code
@@ -97,6 +98,22 @@ def test_update_csv_first_run_writes_everything(client, tmp_path):
 
     assert len(changed) == 335
     assert len(pd.read_csv(path)) == 335
+
+
+@responses.activate
+def test_update_csv_refuses_other_columns(client, tmp_path):
+    """This function checks that a stored file with other columns raises and is left as it is."""
+    _serve_max()
+    path = tmp_path / "rates.csv"
+    client.update_csv(path, EURIBOR_1Y)
+    stored = pd.read_csv(path)
+    stored["note"] = "x"
+    stored.to_csv(path, index=False)
+    written = path.read_bytes()
+
+    with pytest.raises(SchemaChangeError, match="note"):
+        client.update_csv(path)
+    assert path.read_bytes() == written
 
 
 def test_update_csv_needs_codes_first_time(client, tmp_path):
