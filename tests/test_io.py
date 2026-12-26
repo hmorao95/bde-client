@@ -264,6 +264,25 @@ def test_update_csv_in_the_other_language(client, tmp_path, caplog):
 
 
 @responses.activate
+def test_new_texts_reach_the_years_that_were_not_fetched(client, tmp_path):
+    """This function checks that the rows of years left out of the request take the new texts too."""
+    serve_half_years()
+    path = tmp_path / "appraisals.csv"
+    client.update_csv(path, APPRAISALS)
+    stored = pd.read_csv(path)
+    stored[["description", "unit"]] = ["Tasaciones", "Unidades"]
+    stored.to_csv(path, index=False)
+    responses.calls.reset()
+
+    assert client.update_csv(path, lookback_days=0).empty
+    # MAX (refused), the latest values and 2026.
+    assert len(responses.calls) == 3
+    stored = pd.read_csv(path)
+    assert stored["description"].tolist() == ["Appraisals"] * 4
+    assert stored["unit"].tolist() == ["Units"] * 4
+
+
+@responses.activate
 def test_update_csv_joins_a_file_in_two_languages(client, tmp_path):
     """This function checks that a file left in two languages by an earlier version is put right."""
     path = tmp_path / "rates.csv"
