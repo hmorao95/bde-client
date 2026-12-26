@@ -1033,7 +1033,8 @@ def _normalise_codes(codes: str | Iterable[str]) -> list[str]:
     This function turns the ``codes`` argument into a list of distinct codes.
 
     Args:
-        codes: One code, a comma-separated string, or an iterable of codes.
+        codes: One code, a comma-separated string, or an iterable of either
+            (no code of the BdE holds a comma).
 
     Returns:
         The codes, stripped, without duplicates, in their first order.
@@ -1041,8 +1042,9 @@ def _normalise_codes(codes: str | Iterable[str]) -> list[str]:
     Raises:
         ValueError: If no code is given.
     """
-    raw = codes.split(",") if isinstance(codes, str) else [str(c) for c in codes]
-    wanted = list(dict.fromkeys(c.strip() for c in raw if c.strip()))
+    given = [codes] if isinstance(codes, str) else [str(c) for c in codes]
+    raw = [c.strip() for text in given for c in text.split(",")]
+    wanted = list(dict.fromkeys(c for c in raw if c))
     if not wanted:
         msg = "Give at least one BdE series code."
         raise ValueError(msg)

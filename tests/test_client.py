@@ -482,6 +482,25 @@ def test_mixed_frequencies_with_max(client):
 
 
 @responses.activate
+def test_codes_joined_by_commas_in_a_list(client):
+    """This function checks a dotted and a daily code joined by a comma, the form of the API page."""
+    joined = f"{GOODS},{EURIBOR_3M}"
+    add_route("listaSeries", "error_range", params=lista(joined, "MAX"), status=412)
+    monthly, daily = load("favoritas_en")
+    latest = [monthly | {"serie": GOODS}, daily]
+    add_route("favoritas", latest, params={"idioma": "en", "series": joined})
+    add_route("listaSeries", "lista_goods_2024_en", params=lista(GOODS, "MAX"))
+    add_route(
+        "listaSeries", "lista_euribor3m_2026_en", params=lista(EURIBOR_3M, "2026")
+    )
+
+    frame = client.get_observations([joined], start="2026")
+    # The made-up goods answer ends in 2024.
+    assert frame["series_code"].unique().tolist() == [EURIBOR_3M]
+    assert len(responses.calls) == 4
+
+
+@responses.activate
 def test_half_yearly_max_is_assembled_year_by_year(client):
     """This function checks that half-yearly series, for which the service refuses MAX, come in full by default."""
     serve_half_years()

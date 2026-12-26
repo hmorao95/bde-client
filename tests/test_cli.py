@@ -2,15 +2,18 @@
 
 from __future__ import annotations  # For postponed evaluation of annotations
 
+import inspect  # For listing the options of the commands
 import io  # For reading the printed CSV
 import logging  # For the package logger's handlers
 
 import pandas as pd  # For reading the printed and written CSV
 import pytest  # For parameters and raised errors
 import responses  # For mocking the service
+from fire import decorators  # For the parsers registered on the commands
 
 from bde.cli import (
-    _codes,  # For flattening Fire's codes
+    BdECLI,  # For listing the commands
+    _codes,  # For splitting the codes
     _lookback_days,  # For validating the look-back flag
     cli,  # For the console-script entry point
     main,  # For running the commands
@@ -27,8 +30,41 @@ from tests.conftest import (
 
 
 def test_codes_are_flattened():
-    """This function checks that Fire's tuples and lists of codes are unpacked."""
+    """This function checks that tuples and lists of codes are unpacked."""
     assert _codes(("A", ("B", "C"), ["D"])) == ["A", "B", "C", "D"]
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        ("A#1", "B.C$%_Z"),
+        ("A#1,B.C$%_Z",),
+        ("A#1, B.C$%_Z",),
+        ("[A#1,B.C$%_Z]",),
+        ("('A#1', 'B.C$%_Z')",),
+        ('"A#1"', "'B.C$%_Z'"),
+    ],
+)
+def test_codes_as_typed(typed):
+    """This function checks the forms in which two codes can be typed, with every sign the BdE uses."""
+    assert _codes(typed) == ["A#1", "B.C$%_Z"]
+
+
+def test_every_option_has_a_parser():
+    """This function checks that no option falls back on the parser of the codes, which keeps text."""
+    with pytest.raises(SystemExit):
+        main(["latest"])
+    for name, command in vars(BdECLI).items():
+        if name.startswith("_"):
+            continue
+        parsers = decorators.GetParseFns(command)
+        options = {
+            p.name
+            for p in inspect.signature(command).parameters.values()
+            if p.name != "self" and p.kind is not p.VAR_POSITIONAL
+        }
+        assert options <= set(parsers["named"]), name
+        assert parsers["default"] is str
 
 
 @pytest.mark.parametrize("bad", ["7", 7.5, True])
@@ -64,6 +100,62 @@ def test_comma_separated_codes():
     )
     out = main(["--no-cache", "latest", f"{EURIBOR_1Y},{EURIBOR_3M}"])
     assert len(pd.read_csv(io.StringIO(out))) == 2
+
+
+@responses.activate
+def test_code_with_a_hash():
+    """This function checks that a ``#``, which starts a comment for Fire, stays in the code."""
+    code = "DM_Z#ES0000A95"
+    entry = {
+        "serie": code,
+        "codFrecuencia": "M",
+        "fechaValor": "2026-11-01T09:15:00Z",
+        "valor": 1.5,
+    }
+    add_route("favoritas", [entry], params={"idioma": "en", "series": code})
+    out = main(["latest", code])
+
+    assert pd.read_csv(io.StringIO(out))["series_code"].tolist() == [code]
+
+
+@responses.activate
+def test_file_name_with_a_hash(tmp_path, monkeypatch):
+    """This function checks that a ``#`` in a file name does not end it."""
+    add_route("listaSeries", "lista_euribor_max_en")
+    monkeypatch.chdir(tmp_path)
+
+    assert main(["to-csv", "rates#1.csv", EURIBOR_1Y]) == (
+        "Wrote 335 rows to rates#1.csv"
+    )
+    assert main(["update-csv", "rates#1.csv", "--lookback-days", "30"]).startswith(
+        "Added or revised 0"
+    )
+    assert len(pd.read_csv("rates#1.csv")) == 335
+
+
+@responses.activate
+def test_month_written_with_a_point():
+    """This function checks that ``2026.10`` is October, not the number 2026.1."""
+    add_route("listaSeries", "lista_euribor_max_en")
+    out = main(["observations", EURIBOR_1Y, "--start", "2026.10", "--end", "None"])
+
+    assert pd.read_csv(io.StringIO(out))["date"].tolist() == [
+        "2026-10-01",
+        "2026-11-01",
+    ]
+
+
+@responses.activate
+def test_blank_code_does_not_mean_every_series(tmp_path, capsys):
+    """This function checks that an empty code is refused instead of refreshing the whole file."""
+    add_route("listaSeries", "lista_euribor_max_en")
+    path = str(tmp_path / "rates.csv")
+    main(["update-csv", path, EURIBOR_1Y])
+
+    with pytest.raises(SystemExit):
+        main(["update-csv", path, ""])
+    assert "at least one" in capsys.readouterr().err
+    assert len(responses.calls) == 1
 
 
 @responses.activate
