@@ -126,8 +126,9 @@ latest-value request, asks again with `MAX` for the other series, and fetches
 each daily or half-yearly series one calendar year per request, from its first
 year (or `start`) to its latest (or `end`). The 3-month Euribor (`D_DNBAD172`, since December 1998) takes about 30
 requests for its whole history (one per year since 1998), so about half a minute at the default rate;
-pass `start` to fetch less. Each yearly answer for a daily series also holds
-the last business day of the year before; it is kept once.
+pass `start` to fetch less. No half-yearly series begins before 1998, so none
+takes longer. Each yearly answer for a daily series also holds the last
+business day of the year before; it is kept once.
 
 ## Tidy output
 
@@ -205,8 +206,8 @@ When every series is already stored, the fetch starts at the earliest
 look-back date, so a daily series is not re-read from its first year.
 
 `to_csv()`, `to_excel()` and `to_parquet()` write the file anew each time. When
-no observation lies between the bounds, they leave an existing file as it is
-and raise a `ValueError`.
+no observation lies between the bounds, as with a `start` after the last one,
+the file holds only the column names and a warning is logged.
 
 ## Cache
 
@@ -267,8 +268,8 @@ bde new-observations rates.csv
 bde --lang es latest D_1NBAF472 --log-level info --log-file bde.log
 ```
 
-Codes, file names, ranges and dates are taken as typed; several codes can also
-be joined by commas (`A,B`). Quote a code with a `$`, which the shell would
+Codes, data file names, ranges and dates are taken as typed; several codes can
+also be joined by commas (`A,B`). Quote a code with a `$`, which the shell would
 otherwise replace, as in `'A$B'`.
 
 An unknown code, a service error or an invalid argument prints a one-line
@@ -279,7 +280,8 @@ An unknown code, a service error or an invalid argument prints a one-line
 The library logs to the `bde` logger and stays silent until you attach a
 handler: each request (its query, HTTP status and time), cache hits and each
 series parsed at `DEBUG`, one summary per fetch, export or update at `INFO`,
-and what `update_csv()` did to stored descriptions and units at `WARNING`.
+and at `WARNING` an export without observations and what `update_csv()` did to
+stored descriptions and units.
 
 ```python
 import logging

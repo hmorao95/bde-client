@@ -157,7 +157,11 @@ versions in `uv.lock` if it moved them past those.
   last business day of the previous year.
 - Half-yearly series (`codFrecuencia` `S`, 124 of some 11,900; the API page does
   not name them) accept only a year. `MAX` and `60M` are refused, and so is a
-  request without `rango` ("El rango -1 no es correcto").
+  request without `rango` ("El rango -1 no es correcto"). They are dated by the
+  first day of their last month: the BdE's series catalogue names quarters and
+  half-years by their last month, and there the quarter that the service dates
+  1 January is `MAR`, while the half-year it dates 1 June is `JUN`. None begins
+  before 1998.
 - Dates are `YYYY-MM-DDT09:15:00Z` (08:15 in summer); monthly, quarterly and
   annual dates are period starts, half-yearly ones are 1 June and 1 December. `fechas` and `valores` are newest first;
   daily values are `null` on TARGET holidays.

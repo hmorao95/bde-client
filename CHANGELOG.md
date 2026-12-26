@@ -31,7 +31,9 @@ recognise them.
   with one description per series keeps its bytes.
 - Codes with a `#`, such as `DM_Z#ES0000A95`, work on the command line. Fire
   read the `#` as the start of a comment and asked for `DM_Z`, "unknown", for 13
-  codes. File names with a `#` are no longer cut either.
+  codes. Names of data files with a `#` are no longer cut either. The names given
+  to `--log-file` and `--cache-dir` still are, unless they stand in a second pair
+  of quotes: `--log-file '"run#1.log"'`.
 - Codes joined by commas (`A,B`) work whatever signs they hold, on the command
   line and inside a list in Python. A code with dots joined to a daily one ended
   in a `KeyError`.
@@ -46,10 +48,11 @@ recognise them.
 ### Changed
 
 - Half-years are dated 1 January and 1 July. The service dates them 1 June and
-  1 December, by their last month, and these dates were passed on. The package
-  documents the first day of the period, months, quarters and years have it,
-  and in a wide table the half-years now stand on the rows of the first and the
-  third quarter. This holds for the observations, `latest_frame()`,
+  1 December, by their last month (the BdE's series catalogue names both
+  quarters and half-years by their last month), and these dates were passed on.
+  The package documents the first day of the period, months, quarters and years
+  have it, and in a wide table the half-years now stand on the rows of the first
+  and the third quarter. This holds for the observations, `latest_frame()`,
   `LatestValue.date` and `SeriesInfo.first_date` and `last_date`;
   `get_series_raw()` and the `raw` fields keep the service's dates.
   `update_csv()` and `new_observations()` refuse stored half-years with the old
@@ -57,14 +60,17 @@ recognise them.
 - `start` after the end of `end` raises a `ValueError` before any request. It
   gave no rows, and `to_csv()`, `to_excel()` and `to_parquet()` then replaced an
   existing file by one that held only the header.
-- `to_csv()`, `to_excel()` and `to_parquet()` raise a `ValueError` and leave an
-  existing file as it is when there are no observations, as with a `start` after
-  the last one. A file that does not exist yet still gets its header.
+- `to_csv()`, `to_excel()` and `to_parquet()` log a warning when there are no
+  observations, as with a `start` after the last one. The file holds only the
+  column names then, as before.
 - `start` and `end` refuse what has two readings (`01/09/2025`), no four-digit
-  year (`26-11-01`, `Nov 26`) or is a decimal number (`2026.10` in Python), with
-  the accepted forms in the message. These were read as 9 January 2025,
-  26 November 2001, November of the year 1 and January 2026. Dates with one
-  reading, such as `25/12/2026`, are read as before.
+  year (`26-11-01`, `Nov 26`), a comma between two numbers (`2026,10`) or is a
+  decimal number (`2026.10` in Python), with the accepted forms in the message.
+  These were read as 9 January 2025, 26 November 2001, November of the year 1,
+  January 2026 and January 2026. Some forms that were read as meant are refused
+  with them: write `9/1/2025` for 1 September as `2025-09-01`, and `31-Dec-25` or
+  `31/12/25` as `2025-12-31`. Dates with one reading, such as `25/12/2026`, are
+  read as before.
 - `update_csv()` runs on wrapkit's shared update, `update_frame`, instead of
   chaining `read_existing`, `select_new`, `upsert` and `write_frame` itself.
   The rows it adds and keeps, the look-back window and the file's bytes (`\n`
@@ -83,8 +89,9 @@ recognise them.
   dated 1 June and 1 December. `update_csv()` stops and names the series;
   `bde metadata CODE` says `half-yearly`. Delete these rows, or the file, and
   fetch the series again by its code, or take five months off the dates:
-  `df.loc[half, "date"] -= pd.DateOffset(months=5)`, where `half` picks these
-  rows.
+  `df.loc[half, "date"] -= pd.DateOffset(months=5)`, where `df` was read with
+  `parse_dates=["date"]` and `half` picks these rows. Excel, Parquet and wide
+  files have the same dates: export them again.
 - **Files refreshed with `update_csv()` in another language, or after the BdE
   reworded a series**: a series with more than one description or unit, which
   `df.groupby("series_code")[["description", "unit"]].nunique()` shows. Every
@@ -92,8 +99,8 @@ recognise them.
   daily series refreshed long ago can still show two afterwards: run
   `update_csv()` once with `lookback_days=36500`. Compute again what you derived
   from the order of the rows, such as growth rates.
-- **Exports with exchanged bounds, or a `start` after the last observation**:
-  they hold only the header.
+- **Exports with exchanged bounds**: they hold only the header. Export them again
+  with `start` before `end`.
 - **Exports with a bound such as `01/11/2026`, `26-11-01` or `Nov 26`, or, on
   the command line, a month typed as `2026.10`**: they begin or end at another
   date than the one meant (11 January for `01/11/2026`, January for `2026.10`).
