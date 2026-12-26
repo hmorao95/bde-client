@@ -627,7 +627,10 @@ class BdEClient(BaseClient):
                 year, or ``None`` for the service's default (the shortest
                 range for the frequency; the latest year for half-yearly
                 series, which have none). The service rejects a code that
-                does not suit a series' frequency.
+                does not suit a series' frequency. For a daily series, a year
+                also brings the last business day of the year before, as the
+                service sends it; give the year as ``start`` too to leave it
+                out.
             start: Keep observations on or after this date or period
                 (``"2020"``, ``"2020-Q2"``, ``"2020-06"``, ``"2020-06-15"``).
                 A date with two readings, such as ``"01/09/2020"``, is
