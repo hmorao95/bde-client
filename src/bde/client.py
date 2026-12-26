@@ -39,6 +39,7 @@ from wrapkit.http import (
 )
 from wrapkit.incremental import (
     read_existing,  # For reading a stored CSV
+    select_new,  # For telling changed values from changed texts
     update_frame,  # For updating a stored CSV in place
 )
 from wrapkit.io import write_frame  # For writing CSV, Excel and Parquet files
@@ -118,6 +119,15 @@ _UNKNOWN_SERIES = re.compile(r"La serie (.+) no existe")
 # Pandas period aliases of the frequencies that have one, besides daily (dates
 # are period starts; ``first_day`` in ``bde.models`` sees to the half-years).
 _PERIOD_ALIASES = {"M": "M", "Q": "Q", "A": "Y"}
+
+# What identifies a stored row, and the order of the rows in a stored file.
+_KEY = ["series_code", "date"]
+# The texts of a row: they depend on the language, and the BdE may reword them.
+_LABELS = ["description", "unit"]
+# Values this close, relative to their size, count as the same observation.
+_SAME_VALUE = 1e-9
+# A look-back of a hundred years reaches the first date of every series.
+_WHOLE_HISTORY = 36500
 
 # The frequencies for which the service refuses ``MAX``, and a request without
 # a range. Series of these are asked for by year instead.
@@ -760,7 +770,8 @@ class BdEClient(BaseClient):
         For each series the latest stored ``date`` is the cutoff and only
         strictly later rows are returned; series absent from ``existing`` come
         in full. Unlike :meth:`update_csv`, revised older values are not
-        looked for.
+        looked for. The rows carry the description and unit in the client's
+        language, whatever the language of ``existing``.
 
         Args:
             existing: A tidy DataFrame, a CSV written by this library, or
@@ -775,7 +786,8 @@ class BdEClient(BaseClient):
                 (see :meth:`update_csv`).
         """  # ruff: ignore[extraneous-docstring-exception] - raised by the helpers
         existing_df = _load_existing(existing)
-        return self._fetch_after(existing_df, codes, lookback_days=None)
+        _, fresh = self._fetch_after(existing_df, codes, lookback_days=None)
+        return fresh
 
     def update_csv(
         self,
@@ -791,13 +803,21 @@ class BdEClient(BaseClient):
         runs compare, for each series, the fetched observations from
         ``lookback_days`` before its last stored date onwards with what the
         file holds, since the BdE revises recent figures. Rows are upserted on
-        series code and date: new dates are appended, and revised values (or
-        units or descriptions) overwrite the stored ones; older history is kept
-        as stored. Series not yet in the file are added in full. The file is
-        left untouched when nothing is new or revised. The update is wrapkit's
-        ``update_frame``: the file is sorted by series, description and date,
-        and has the same bytes on every run. A stored file with columns other
-        than the tidy ones raises ``wrapkit.incremental.SchemaChangeError``.
+        series code and date: new dates are appended, and revised values
+        overwrite the stored ones; older values are kept as stored. Series not
+        yet in the file are added in full. The file is left untouched when
+        nothing is new or revised. The update is wrapkit's ``update_frame``:
+        the file is sorted by series and date, and has the same bytes on every
+        run. A stored file with columns other than the tidy ones raises
+        ``wrapkit.incremental.SchemaChangeError``.
+
+        A series keeps one description and one unit. When they differ from the
+        stored ones because the file was made in the other language, or the
+        BdE reworded them, every stored row of the updated series takes the
+        new ones and a warning in the log names the series. When the values
+        changed with them (a new base year, say), the older rows keep theirs,
+        since the new unit would be wrong for them; the warning then says how
+        to fetch these rows again.
 
         Args:
             path: The CSV file to create or update.
@@ -808,7 +828,9 @@ class BdEClient(BaseClient):
                 re-checks only the last stored date).
 
         Returns:
-            The rows newly added or revised (empty when the file was current).
+            The rows newly added or whose value was revised (empty when the
+            file was current). Rows that only took another description or unit
+            are not among them.
 
         Raises:
             ValueError: If ``lookback_days`` is negative, or the file dates
@@ -821,15 +843,22 @@ class BdEClient(BaseClient):
             raise ValueError(msg)
         csv_path = Path(path)
         existing_df = _load_existing(csv_path)
-        fresh = self._fetch_after(existing_df, codes, lookback_days=lookback_days)
+        fetched, fresh = self._fetch_after(
+            existing_df, codes, lookback_days=lookback_days
+        )
+        relabelled = _relabelled(existing_df, fetched, csv_path)
+        if not relabelled.empty:
+            # update_frame keeps the last row of a date that is in both.
+            fresh = pd.concat([relabelled, fresh], ignore_index=True)
         result = update_frame(
             csv_path,
             fresh,
-            ["series_code", "date"],
-            [*TIDY_DIMS, "date"],
-            value_cols=["value", "unit", "description"],
+            _KEY,
+            _KEY,
+            value_cols=["value", *_LABELS],
             number_cols=["value"],
         )
+        changes = select_new(result.changes, existing_df, _KEY, ["value"])
         if result.created:
             _log.info("Created %s with %d rows", csv_path, result.rows)
         elif not result.written:
@@ -837,11 +866,11 @@ class BdEClient(BaseClient):
         else:
             _log.info(
                 "Added or revised %d observations in %s (%d rows total)",
-                len(result.changes),
+                len(changes),
                 csv_path,
                 result.rows,
             )
-        return result.changes
+        return changes
 
     def _fetch_after(
         self,
@@ -849,7 +878,7 @@ class BdEClient(BaseClient):
         codes: str | Iterable[str] | None,
         *,
         lookback_days: int | None,
-    ) -> pd.DataFrame:
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
         """
         This method fetches the target series, keeping rows past each stored series' cutoff.
 
@@ -868,7 +897,8 @@ class BdEClient(BaseClient):
                 strictly-newer cutoff.
 
         Returns:
-            The fetched rows past each series' cutoff, in the tidy shape.
+            All the fetched rows, and those past each series' cutoff, in the
+            tidy shape.
 
         Raises:
             ValueError: If no series can be determined (empty ``existing_df``
@@ -895,8 +925,8 @@ class BdEClient(BaseClient):
             start_year = (min(last_seen[c] for c in wanted) - window).year
         payloads = self._fetch(wanted, "MAX", start_year=start_year)
         _refuse_old_half_years(existing_df, payloads)
-        fresh = _to_tidy(payloads)
-        _log.info("Fetched %d observations for %d series", len(fresh), len(wanted))
+        fetched = fresh = _to_tidy(payloads)
+        _log.info("Fetched %d observations for %d series", len(fetched), len(wanted))
 
         if not fresh.empty and last_seen:
             cutoff = pd.to_datetime(fresh["series_code"].astype(str).map(last_seen))
@@ -911,7 +941,7 @@ class BdEClient(BaseClient):
             len(fresh),
             len(wanted),
         )
-        return fresh
+        return fetched, fresh
 
 
 # --------------------------------------------------------------------------- #
@@ -1108,6 +1138,66 @@ def _filter_dates(
         bound, inclusive = high
         mask &= frame["date"] <= bound if inclusive else frame["date"] < bound
     return frame[mask].reset_index(drop=True)
+
+
+def _relabelled(
+    stored: pd.DataFrame, fetched: pd.DataFrame, path: Path
+) -> pd.DataFrame:
+    """
+    This function returns the stored rows that take their series' present description and unit.
+
+    The texts change with the language and when the BdE rewords them; the
+    values then stay. A new unit that comes with other values (a new base
+    year) must not be written on the old values. The two are told apart by the
+    dates that are both stored and fetched.
+
+    Args:
+        stored: The stored rows, in the tidy shape.
+        fetched: All the fetched rows, in the tidy shape.
+        path: The stored file, for the log.
+
+    Returns:
+        Those rows with the present texts (often none).
+    """
+    texts = fetched.drop_duplicates("series_code").set_index("series_code")[_LABELS]
+    rows = stored[stored["series_code"].isin(texts.index)].sort_values("date")
+    # A blank text comes back from a CSV as a missing one.
+    old = rows[_LABELS].fillna("")
+    new = texts.loc[rows["series_code"]].fillna("").set_axis(rows.index)
+    differ = (old != new).any(axis=1)
+    if not differ.any():
+        return rows[differ]
+
+    # One group per series and stored text, compared on the common dates.
+    groups = [rows["series_code"], old["description"], old["unit"]]
+    now = rows[_KEY].merge(fetched, on=_KEY, how="left")["value"].set_axis(rows.index)
+    known = differ & rows["value"].notna() & now.notna()
+    close = (rows["value"] - now).abs() <= _SAME_VALUE * now.abs()
+    # The BdE may have revised some values since; half of them settle it.
+    share = close.where(known).astype("float64").groupby(groups).transform("mean")
+    same = differ & (share >= 0.5)  # ruff: ignore[magic-value-comparison] - explained above
+    if same.any():
+        _log.warning(
+            "The stored rows of %s in %s take the description and unit the "
+            "service gives now",
+            ", ".join(rows.loc[same, "series_code"].unique()),
+            path,
+        )
+    # Once the latest stored row has the present texts, this was said before.
+    latest = ~rows["series_code"].duplicated(keep="last")
+    kept = rows.loc[differ & ~same & latest, "series_code"].unique()
+    if len(kept):
+        _log.warning(
+            "The description or unit of %s changed together with the values: the "
+            "rows in %s from before the look-back window keep the old ones. Run "
+            "update_csv once with lookback_days=%d to replace them",
+            ", ".join(kept),
+            path,
+            _WHOLE_HISTORY,
+        )
+    taken = rows[same].copy()
+    taken[_LABELS] = new[same]
+    return taken
 
 
 def _refuse_old_half_years(

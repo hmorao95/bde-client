@@ -82,6 +82,15 @@ def _serve_max(payload=None):
     add_route("listaSeries", payload or "lista_euribor_max_en")
 
 
+def _other_texts(description: str, unit: str, *, skip: int = 0, factor: float = 1.0):
+    """This function returns the MAX answer under other texts, less ``skip`` months, times ``factor``."""
+    payload = _drop_latest(skip)
+    payload[0]["descripcion"] = description
+    payload[0]["informacion"] = [{"titulo": "Unidades", "descripcion": unit}]
+    payload[0]["valores"] = [v * factor for v in payload[0]["valores"]]
+    return payload
+
+
 def _drop_latest(months: int):
     """This function returns the MAX answer without its newest ``months`` observations."""
     payload = load("lista_euribor_max_en")
@@ -179,6 +188,85 @@ def test_update_csv_ignores_revisions_outside_the_window(client, tmp_path):
     _serve_max(revised)
 
     assert client.update_csv(path, lookback_days=0).empty
+
+
+@responses.activate
+def test_update_csv_in_the_other_language(client, tmp_path, caplog):
+    """This function checks that a file refreshed in the other language holds one text per series, in date order."""
+    path = tmp_path / "rates.csv"
+    _serve_max(_drop_latest(2))
+    client.update_csv(path, EURIBOR_1Y)
+    responses.reset()
+    # As lang="es" is answered: this name sorts before the stored one.
+    _serve_max(_other_texts("Euribor a un año", "Porcentaje"))
+
+    changed = client.update_csv(path)
+
+    assert changed["date"].dt.strftime("%Y-%m").tolist() == ["2026-10", "2026-11"]
+    stored = pd.read_csv(path)
+    assert stored["description"].unique().tolist() == ["Euribor a un año"]
+    assert stored["unit"].unique().tolist() == ["Porcentaje"]
+    assert stored["date"].is_monotonic_increasing
+    assert (
+        stored["value"].tolist()
+        == client.get_observations(EURIBOR_1Y)["value"].tolist()
+    )
+    warned = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warned) == 1
+    assert EURIBOR_1Y in warned[0]
+
+    # It is said once, and the file rests.
+    caplog.clear()
+    written = path.read_bytes()
+    assert client.update_csv(path).empty
+    assert path.read_bytes() == written
+    assert "take the description" not in caplog.text
+
+
+@responses.activate
+def test_update_csv_joins_a_file_in_two_languages(client, tmp_path):
+    """This function checks that a file left in two languages by an earlier version is put right."""
+    path = tmp_path / "rates.csv"
+    _serve_max(_other_texts("Euribor a un año", "Porcentaje"))
+    client.to_csv(path, EURIBOR_1Y)
+    responses.reset()
+    _serve_max()
+    # Version 0.2.0 wrote the window in the new language, and sorted by text.
+    stored = pd.read_csv(path)
+    recent = stored["date"] >= "2024-11-01"
+    stored.loc[recent, ["description", "unit"]] = ["One-year Euribor", "Rate"]
+    stored = stored.sort_values(["description", "date"])
+    stored.to_csv(path, index=False)
+
+    assert client.update_csv(path).empty
+    whole = tmp_path / "whole.csv"
+    client.to_csv(whole, EURIBOR_1Y)
+    assert path.read_bytes() == whole.read_bytes()
+
+
+@responses.activate
+def test_update_csv_keeps_the_unit_of_other_values(client, tmp_path, caplog):
+    """This function checks that a new unit is not written on old values that belong to the old one."""
+    path = tmp_path / "rates.csv"
+    _serve_max(_other_texts("Prices", "2015=100"))
+    client.update_csv(path, EURIBOR_1Y)
+    responses.reset()
+    _serve_max(_other_texts("Prices", "2020=100", factor=0.5))
+
+    # The window reaches from November 2024 to November 2026.
+    assert len(client.update_csv(path)) == 25
+    stored = pd.read_csv(path)
+    assert stored["unit"].value_counts().to_dict() == {"2015=100": 310, "2020=100": 25}
+    assert stored["date"].is_monotonic_increasing
+    assert "lookback_days=36500" in caplog.text
+
+    # The rows that stay are not reported at every run.
+    caplog.clear()
+    assert client.update_csv(path).empty
+    assert "lookback_days=36500" not in caplog.text
+    # The way out that the message names.
+    assert len(client.update_csv(path, lookback_days=36500)) == 310
+    assert pd.read_csv(path)["unit"].unique().tolist() == ["2020=100"]
 
 
 @responses.activate
