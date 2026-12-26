@@ -630,6 +630,91 @@ def test_bad_bound_raises(client):
         client.get_observations(EURIBOR_1Y, start="soon")
 
 
+@pytest.mark.parametrize(
+    ("bad", "message"),
+    [
+        ("01/11/2026", "two readings"),
+        ("1-9-2025", "two readings"),
+        ("01.11.2026", "two readings"),
+        ("01/11/2026 00:00", "two readings"),
+        ("01/11/26", "four-digit year"),
+        ("26-11-01", "four-digit year"),
+        ("Nov 26", "four-digit year"),
+        ("1/11", "four-digit year"),
+        (2026.10, "decimal number"),
+        ("25/13/2026", "Cannot parse"),
+    ],
+)
+@pytest.mark.parametrize("bound", ["start", "end"])
+def test_dates_that_can_be_misread_are_refused(client, bound, bad, message):
+    """This function checks that a date with two readings, or without a year, is refused before a request."""
+    with pytest.raises(ValueError, match=message) as error:
+        client.get_observations(EURIBOR_1Y, **{bound: bad})
+    if message != "Cannot parse":
+        assert "2026-11-01" in str(error.value)
+
+
+@responses.activate
+@pytest.mark.parametrize(
+    "bound",
+    [
+        "2026-10-15",
+        "20261015",
+        "2026/10/15",
+        "15/10/2026",
+        "10/15/2026",
+        "15.10.2026",
+        "15 Oct 2026",
+        dt.date(2026, 10, 15),
+        pd.Timestamp("2026-10-15"),
+    ],
+)
+def test_dates_with_one_reading(client, bound):
+    """This function checks the spellings of a day that leave no doubt, as a start and as an end."""
+    add_route("listaSeries", "lista_euribor_max_en")
+    after = client.get_observations(EURIBOR_1Y, start=bound)
+    assert after["date"].tolist() == [pd.Timestamp("2026-11-01")]
+    until = client.get_observations(EURIBOR_1Y, end=bound)
+    assert until["date"].max() == pd.Timestamp("2026-10-01")
+
+
+@responses.activate
+@pytest.mark.parametrize(
+    "bound", ["2026-10", "202610", "2026.10", "10/2026", "Oct 2026", "2026-M10"]
+)
+def test_months_with_one_reading(client, bound):
+    """This function checks the spellings of a month, which a bound covers as a whole."""
+    add_route("listaSeries", "lista_euribor_max_en")
+    frame = client.get_observations(EURIBOR_1Y, start=bound, end=bound)
+    assert frame["date"].tolist() == [pd.Timestamp("2026-10-01")]
+
+
+@responses.activate
+@pytest.mark.parametrize(
+    ("start", "end", "rows"),
+    [
+        ("2025-03-01", "2025-03-01", 1),
+        ("2025-03", "2025-03", 1),
+        ("2025-03", "2025", 10),
+        ("2025-12-31", "2025", 0),
+    ],
+)
+def test_start_inside_the_end_period(client, start, end, rows):
+    """This function checks that ``start`` is compared with the last day that ``end`` covers."""
+    add_route("listaSeries", "lista_euribor_max_en")
+    assert len(client.get_observations(EURIBOR_1Y, start=start, end=end)) == rows
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [("2026-05", "2026-01"), ("2026", "2025"), ("2025-03-02", "2025-03-01")],
+)
+def test_start_after_end_is_refused(client, start, end):
+    """This function checks that exchanged bounds raise, without a request."""
+    with pytest.raises(ValueError, match=rf"start \({start}\) is after end \({end}\)"):
+        client.get_observations(EURIBOR_1Y, start=start, end=end)
+
+
 @responses.activate
 def test_wide(client):
     """This function checks that ``wide=True`` gives one column per series code."""

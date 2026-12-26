@@ -77,6 +77,46 @@ def test_to_parquet(client, tmp_path):
 # --------------------------------------------------------------------------- #
 
 
+@responses.activate
+@pytest.mark.parametrize(
+    ("bounds", "message"),
+    [
+        ({"start": "2026-11", "end": "2026-01"}, "start"),
+        ({"start": "2030"}, "is left as it is"),
+    ],
+)
+@pytest.mark.parametrize("name", ["rates.csv", "rates.xlsx", "rates.parquet"])
+def test_a_file_is_not_replaced_by_an_empty_table(
+    client, tmp_path, name, bounds, message
+):
+    """This function checks that bounds without observations leave an existing file as it was."""
+    _serve_max()
+    path = tmp_path / name
+    write = {
+        "rates.csv": client.to_csv,
+        "rates.xlsx": client.to_excel,
+        "rates.parquet": client.to_parquet,
+    }[name]
+    write(path, EURIBOR_1Y)
+    written = path.read_bytes()
+
+    with pytest.raises(ValueError, match=message):
+        write(path, EURIBOR_1Y, **bounds)
+    assert path.read_bytes() == written
+
+
+@responses.activate
+def test_an_empty_table_can_still_be_a_new_file(client, tmp_path):
+    """This function checks that a first export without observations writes the header, as before."""
+    _serve_max()
+    path = tmp_path / "rates.csv"
+
+    assert client.to_csv(path, EURIBOR_1Y, start="2030") == 0
+    assert path.read_text(encoding="utf-8").split() == [
+        "date,series_code,description,value,unit"
+    ]
+
+
 def _serve_max(payload=None):
     """This function serves the monthly MAX answer (or a variant) for every listaSeries call."""
     add_route("listaSeries", payload or "lista_euribor_max_en")

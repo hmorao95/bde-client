@@ -120,6 +120,11 @@ _UNKNOWN_SERIES = re.compile(r"La serie (.+) no existe")
 # are period starts; ``first_day`` in ``bde.models`` sees to the half-years).
 _PERIOD_ALIASES = {"M": "M", "Q": "Q", "A": "Y"}
 
+# A date with the year last, and what follows it: 25/12/2026, 01-11-2026 10:00.
+_YEAR_LAST = re.compile(r"^\s*(\d{1,2})[-/. ](\d{1,2})[-/. ](\d{4})(?!\d)(.*)$")
+_FOUR_DIGITS = re.compile(r"\d{4}")
+_MONTHS = 12
+
 # What identifies a stored row, and the order of the rows in a stored file.
 _KEY = ["series_code", "date"]
 # The texts of a row: they depend on the language, and the BdE may reword them.
@@ -625,6 +630,8 @@ class BdEClient(BaseClient):
                 does not suit a series' frequency.
             start: Keep observations on or after this date or period
                 (``"2020"``, ``"2020-Q2"``, ``"2020-06"``, ``"2020-06-15"``).
+                A date with two readings, such as ``"01/09/2020"``, is
+                refused.
             end: Keep observations up to this date or period; a period covers
                 all of it (``"2024"`` keeps all of 2024).
             wide: When ``True``, pivot to ``date`` plus one column per series
@@ -644,8 +651,9 @@ class BdEClient(BaseClient):
 
         Raises:
             SeriesNotFoundError: If any code is unknown to the service.
-            ValueError: If ``rango`` is not a known period code or year, or a
-                bound cannot be parsed.
+            ValueError: If ``rango`` is not a known period code or year, a
+                bound cannot be parsed or has two readings, or ``start`` is
+                after ``end``.
         """  # ruff: ignore[extraneous-docstring-exception] - raised by _get and the helpers
         wanted = _normalise_codes(codes)
         bounds = _bounds(start, end)
@@ -674,6 +682,9 @@ class BdEClient(BaseClient):
         """
         This method fetches observations and writes them to a CSV file.
 
+        When there are none, an existing file is not replaced by an empty
+        table: a ``ValueError`` is raised instead.
+
         Args:
             path: Destination CSV path.
             codes: Series codes (see :meth:`get_observations`).
@@ -689,7 +700,7 @@ class BdEClient(BaseClient):
         frame = self.get_observations(
             codes, rango=rango, start=start, end=end, wide=wide
         )
-        write_frame(frame, path, "csv")
+        _write(frame, path, "csv")
         _log.info("Wrote %d rows to %s", len(frame), path)
         return len(frame)
 
@@ -706,6 +717,9 @@ class BdEClient(BaseClient):
         """
         This method fetches observations and writes them to an Excel workbook (sheet ``data``).
 
+        When there are none, an existing file is not replaced by an empty
+        table: a ``ValueError`` is raised instead.
+
         Args:
             path: Destination ``.xlsx`` path.
             codes: Series codes (see :meth:`get_observations`).
@@ -721,7 +735,7 @@ class BdEClient(BaseClient):
         frame = self.get_observations(
             codes, rango=rango, start=start, end=end, wide=wide
         )
-        write_frame(frame, path, "excel")
+        _write(frame, path, "excel")
         _log.info("Wrote %d rows to %s", len(frame), path)
         return len(frame)
 
@@ -738,6 +752,9 @@ class BdEClient(BaseClient):
         """
         This method fetches observations and writes them to a Parquet file.
 
+        When there are none, an existing file is not replaced by an empty
+        table: a ``ValueError`` is raised instead.
+
         Args:
             path: Destination ``.parquet`` path.
             codes: Series codes (see :meth:`get_observations`).
@@ -753,7 +770,7 @@ class BdEClient(BaseClient):
         frame = self.get_observations(
             codes, rango=rango, start=start, end=end, wide=wide
         )
-        written = write_frame(frame, path, "parquet")
+        written = _write(frame, path, "parquet")
         _log.info("Wrote %d rows to %s", len(frame), written)
         return written
 
@@ -1028,6 +1045,35 @@ def _in_order[T](items: list[T], codes: list[str], key: Callable[[T], str]) -> l
     return sorted(items, key=lambda item: rank.get(key(item), len(codes)))
 
 
+def _write(
+    frame: pd.DataFrame, path: str | Path, kind: Literal["csv", "excel", "parquet"]
+) -> Path:
+    """
+    This function writes a table, but not an empty one over an existing file.
+
+    ``start`` can lie after the last observation, which only the answer tells.
+
+    Args:
+        frame: The rows to write.
+        path: The destination.
+        kind: The format, as ``write_frame`` names it.
+
+    Returns:
+        The path written.
+
+    Raises:
+        ValueError: If there are no rows and the destination has content.
+    """
+    target = Path(path)
+    if frame.empty and target.is_file() and target.stat().st_size:
+        msg = (
+            f"No observations were found; {target} is left as it is. Delete it "
+            "first if an empty table is wanted."
+        )
+        raise ValueError(msg)
+    return write_frame(frame, path, kind)
+
+
 def _normalise_codes(codes: str | Iterable[str]) -> list[str]:
     """
     This function turns the ``codes`` argument into a list of distinct codes.
@@ -1078,6 +1124,42 @@ def _normalise_rango(rango: str | int | None) -> str | None:
     raise ValueError(msg)
 
 
+def _date_label(value: object) -> str:
+    """
+    This function checks that a bound has one reading, and returns it as text.
+
+    A slip here would go unseen: pandas reads ``01/11/2026`` as 11 January,
+    and ``Nov 26`` as November of the year 1.
+
+    Args:
+        value: The bound: text, or a date or timestamp object.
+
+    Returns:
+        The text; a date with the day or the month first as ``YYYY-MM-DD``.
+
+    Raises:
+        ValueError: If the bound has two readings, has no four-digit year, or
+            is a decimal number.
+    """
+    forms = "Write a date as 2026-11-01, a period as 2026-11, 2026-Q4 or 2026."
+    label = str(value)
+    if isinstance(value, float):
+        # 2026.10 is the number 2026.1: October cannot be told from January.
+        msg = f"A bound cannot be a decimal number, got {label}. {forms}"
+        raise ValueError(msg)  # ruff: ignore[type-check-without-type-error] - like every other bad bound
+    if any(c.isdigit() for c in label) and not _FOUR_DIGITS.search(label):
+        msg = f"No four-digit year in {label!r}. {forms}"
+        raise ValueError(msg)
+    if (match := _YEAR_LAST.match(label)) is None:
+        return label
+    first, second, year, rest = match.groups()
+    day, month = sorted((int(first), int(second)), reverse=True)
+    if day != month and day <= _MONTHS:
+        msg = f"{label!r} has two readings: day or month first. {forms}"
+        raise ValueError(msg)
+    return f"{year}-{month:02}-{day:02}{rest}"
+
+
 def _bounds(
     start: str | None, end: str | None
 ) -> tuple[pd.Timestamp | None, tuple[pd.Timestamp, bool] | None]:
@@ -1092,13 +1174,20 @@ def _bounds(
         The first instant of ``start``, and the upper bound with whether it is
         inclusive: a period (year, quarter, month) ends at the exclusive start
         of the next one; a full date is inclusive.
+
+    Raises:
+        ValueError: If ``start`` is after the end of ``end``. No observation
+            can lie between them, and an export would hold none.
     """
-    low = period_start(str(start)) if start is not None else None
+    low = period_start(_date_label(start)) if start is not None else None
     high: tuple[pd.Timestamp, bool] | None = None
     if end is not None:
-        label = str(end)
+        label = _date_label(end)
         bound = period_end(label)
         high = (bound, bound == period_start(label))
+        if low is not None and low > _last_instant(high):
+            msg = f"start ({start}) is after end ({end})."
+            raise ValueError(msg)
     return low, high
 
 
