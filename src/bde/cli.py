@@ -39,8 +39,8 @@ from typing import TYPE_CHECKING, Any  # For type-checking imports and loose Fir
 
 import requests  # For the network errors printed as one line
 from wrapkit.cli import (
-    as_text,  # For bounds Fire parsed as numbers
     run,  # For running Fire with one-line errors
+    set_parse_fns,  # For reading each option in its own way
 )
 from wrapkit.log import (
     configure_logging,  # For the CLI's console and file handlers
@@ -54,6 +54,7 @@ from bde.client import (
 from bde.exceptions import BdEError  # For the package error printed as one line
 
 if TYPE_CHECKING:
+    import pandas as pd  # For the type of the printed frames
     from wrapkit.cache import CacheDir  # For the type of the cache folder option
 
 # The package logger (the client logs to it); the CLI attaches its handlers here.
@@ -70,24 +71,93 @@ _BOOL_FLAGS = ("wide", "no_cache")
 
 def _codes(values: tuple[Any, ...]) -> list[str]:
     """
-    This function flattens the positional series codes Fire hands over into a list of text.
+    This function splits the positional arguments of a command into series codes.
 
-    Fire reads ``bde latest A,B`` (or ``[A,B]``) as one tuple (list) argument
-    rather than two codes, so nested tuples and lists are unpacked.
+    ``A B``, ``A,B``, ``[A,B]`` and ``"['A', 'B']"`` all name two codes. No
+    code of the BdE holds a comma, a bracket, a quote or a space.
 
     Args:
-        values: The positional codes, each a code or a tuple/list of codes.
+        values: The arguments, each one or more codes as typed, or a
+            tuple/list of codes.
 
     Returns:
-        The codes, in order, as text.
+        The codes, in order. A blank one is kept, so that
+        ``update-csv FILE ""`` is refused instead of refreshing every series.
     """
     flat: list[str] = []
     for value in values:
-        if isinstance(value, (tuple, list)):
-            flat.extend(str(v) for v in value)
-        else:
-            flat.append(str(value))
+        items = (
+            value
+            if isinstance(value, (tuple, list))
+            else str(value).strip(" []()").split(",")
+        )
+        flat.extend(str(item).strip(" \"'") for item in items)
     return flat
+
+
+def _as_typed(text: str) -> str | None:
+    """
+    This function reads a path, a range or a date as it was typed.
+
+    Fire would cut a file name at a ``#`` and read the month ``2026.10`` as
+    the number 2026.1, which is January. A pair of quotes around the text and
+    the word ``None`` keep the meaning Fire gives them.
+
+    Args:
+        text: What was typed.
+
+    Returns:
+        The text, or ``None`` for the word ``None``.
+    """
+    for quote in ('"', "'"):
+        if len(text) > 1 and text.startswith(quote) and text.endswith(quote):
+            return text[1:-1]
+    return None if text == "None" else text
+
+
+def _csv_text(frame: pd.DataFrame) -> str:
+    """
+    This function renders a frame as CSV text for Fire to print.
+
+    pandas ends its lines the way the system does, and so does ``print``. On
+    Windows each row then ended in two carriage returns and a line feed, which
+    many programs show as an empty line after every row of redirected output.
+    Fire ends the last line.
+
+    Args:
+        frame: The rows to print.
+
+    Returns:
+        The CSV text, with a line feed between the lines and none at the end.
+    """
+    text = frame.to_csv(index=False, date_format="%Y-%m-%d", lineterminator="\n")
+    return text.removesuffix("\n")
+
+
+def _register_parsers() -> None:
+    """
+    This function tells Fire how to read each argument of each command.
+
+    Fire reads arguments as Python values, where a ``#`` starts a comment:
+    ``DM_Z#ES0000A95`` would become ``DM_Z``. The codes are kept as typed. They
+    are ``*codes`` parameters, which only a command's default parser reaches;
+    since that one applies to every option without a parser of its own, each
+    option is named here.
+    """
+    from fire import (
+        decorators,  # For SetParseFn, which sets a command's default parser
+        parser,  # For Fire's own reading of flags and numbers
+    )
+
+    typed = ("output", "path", "existing", "rango", "start", "end")
+    read = ("wide", "lookback_days")
+    set_parse_fns(
+        BdECLI,
+        dict.fromkeys(typed, _as_typed) | dict.fromkeys(read, parser.DefaultParseValue),
+    )
+    for name, command in vars(BdECLI).items():
+        if not name.startswith("_"):
+            decorators.SetParseFn(str)(command)
 
 
 def _lookback_days(value: Any) -> int:
@@ -173,7 +243,7 @@ class BdECLI:
         """
         with self._client() as client:
             frame = client.latest_frame(_codes(codes))
-        return frame.to_csv(index=False, date_format="%Y-%m-%d")
+        return _csv_text(frame)
 
     def metadata(self, *codes: str) -> dict[str, str]:
         """
@@ -221,12 +291,12 @@ class BdECLI:
         with self._client() as client:
             frame = client.get_observations(
                 _codes(codes),
-                rango=as_text(rango),
-                start=as_text(start),
-                end=as_text(end),
+                rango=rango,
+                start=start,
+                end=end,
                 wide=wide,
             )
-        return frame.to_csv(index=False, date_format="%Y-%m-%d")
+        return _csv_text(frame)
 
     def to_csv(
         self,
@@ -255,9 +325,9 @@ class BdECLI:
             rows = client.to_csv(
                 output,
                 _codes(codes),
-                rango=as_text(rango),
-                start=as_text(start),
-                end=as_text(end),
+                rango=rango,
+                start=start,
+                end=end,
                 wide=wide,
             )
         return f"Wrote {rows} rows to {output}"
@@ -289,9 +359,9 @@ class BdECLI:
             rows = client.to_excel(
                 output,
                 _codes(codes),
-                rango=as_text(rango),
-                start=as_text(start),
-                end=as_text(end),
+                rango=rango,
+                start=start,
+                end=end,
                 wide=wide,
             )
         return f"Wrote {rows} rows to {output}"
@@ -323,9 +393,9 @@ class BdECLI:
             path = client.to_parquet(
                 output,
                 _codes(codes),
-                rango=as_text(rango),
-                start=as_text(start),
-                end=as_text(end),
+                rango=rango,
+                start=start,
+                end=end,
                 wide=wide,
             )
         return f"Wrote {path}"
@@ -368,7 +438,7 @@ class BdECLI:
         wanted = _codes(codes) or None
         with self._client() as client:
             new_rows = client.new_observations(existing, wanted)
-        return new_rows.to_csv(index=False, date_format="%Y-%m-%d")
+        return _csv_text(new_rows)
 
 
 def main(argv: list[str] | None = None) -> Any:
@@ -387,6 +457,7 @@ def main(argv: list[str] | None = None) -> Any:
             error (service failure, network failure, unknown series code,
             invalid arguments, an output path that cannot be written).
     """  # ruff: ignore[extraneous-docstring-exception] - raised by wrapkit's run
+    _register_parsers()
     return run(
         BdECLI,
         name="bde",

@@ -24,6 +24,7 @@ from bde.client import (
     _normalise_rango,  # For the period argument helper
 )
 from tests.conftest import (
+    APPRAISALS,  # For the half-yearly code
     BASE,  # For the service's base URL
     DEBT,  # For the public-debt code
     DEFICIT,  # For the deficit code
@@ -31,8 +32,11 @@ from tests.conftest import (
     EURIBOR_3M,  # For the three-month Euribor code
     GOODS,  # For the goods-trade code
     add_route,  # For registering a recorded answer
+    half_years,  # For a half-yearly answer
+    latest_half_year,  # For the latest half-year
     lista,  # For the exact ``listaSeries`` query
     load,  # For loading a recorded answer
+    serve_half_years,  # For the service's answers for a half-yearly series
 )
 
 # --------------------------------------------------------------------------- #
@@ -478,6 +482,83 @@ def test_mixed_frequencies_with_max(client):
 
 
 @responses.activate
+def test_codes_joined_by_commas_in_a_list(client):
+    """This function checks a dotted and a daily code joined by a comma, the form of the API page."""
+    joined = f"{GOODS},{EURIBOR_3M}"
+    add_route("listaSeries", "error_range", params=lista(joined, "MAX"), status=412)
+    monthly, daily = load("favoritas_en")
+    latest = [monthly | {"serie": GOODS}, daily]
+    add_route("favoritas", latest, params={"idioma": "en", "series": joined})
+    add_route("listaSeries", "lista_goods_2024_en", params=lista(GOODS, "MAX"))
+    add_route(
+        "listaSeries", "lista_euribor3m_2026_en", params=lista(EURIBOR_3M, "2026")
+    )
+
+    frame = client.get_observations([joined], start="2026")
+    # The made-up goods answer ends in 2024.
+    assert frame["series_code"].unique().tolist() == [EURIBOR_3M]
+    assert len(responses.calls) == 4
+
+
+@responses.activate
+def test_half_yearly_max_is_assembled_year_by_year(client):
+    """This function checks that half-yearly series, for which the service refuses MAX, come in full by default."""
+    serve_half_years()
+    frame = client.get_observations(APPRAISALS)
+
+    # MAX (refused), the latest values, then 2026, 2025 and 2024.
+    assert len(responses.calls) == 5
+    assert frame["value"].tolist() == [202412, 20256, 202512, 20266]
+    assert frame["unit"].unique().tolist() == ["Units"]
+
+
+@responses.activate
+def test_half_years_are_dated_by_their_first_day(client):
+    """This function checks that half-years share the rows of the first and the third quarter."""
+    payload = [*load("lista_goods_2024_en"), half_years("2024-12", "2024-06")]
+    add_route("listaSeries", payload)
+    add_route("favoritas", [latest_half_year()])
+
+    wide = client.get_observations([GOODS, APPRAISALS], rango="2024", wide=True)
+    held = wide.loc[wide[APPRAISALS].notna(), "date"]
+    assert held.dt.strftime("%Y-%m-%d").tolist() == ["2024-01-01", "2024-07-01"]
+    assert len(wide) == 4
+    latest = client.latest_frame(APPRAISALS)
+    assert latest["date"].tolist() == [pd.Timestamp("2026-01-01")]
+
+
+@responses.activate
+def test_half_yearly_series_does_not_stop_the_others(client):
+    """This function checks a monthly and a half-yearly series in one call, bounded by ``start``."""
+    serve_half_years(EURIBOR_1Y, answer="lista_euribor_max_en", first=2025)
+    frame = client.get_observations([EURIBOR_1Y, APPRAISALS], start="2025")
+
+    counts = frame["series_code"].value_counts()
+    assert counts[EURIBOR_1Y] == 23
+    assert counts[APPRAISALS] == 3
+    # 2024 is not asked for.
+    assert len(responses.calls) == 5
+
+
+@responses.activate
+def test_metadata_of_a_half_yearly_series(client):
+    """This function checks that a half-yearly series, which has no default range, is asked for by its latest year."""
+    serve_half_years(EURIBOR_1Y, answer="lista_euribor_30m_en")
+    monthly, half = client.get_metadata([EURIBOR_1Y, APPRAISALS])
+
+    assert monthly.n_observations == 335
+    assert half.frequency_name == "half-yearly"
+    assert half.units == "Units"
+    assert (half.first_date, half.last_date) == (
+        dt.date(2024, 7, 1),
+        dt.date(2026, 1, 1),
+    )
+    raw = client.get_series_raw([EURIBOR_1Y, APPRAISALS], rango=None)
+    # The raw answer keeps the service's date.
+    assert raw[1]["fechas"] == ["2026-06-01T09:15:00Z"]
+
+
+@responses.activate
 def test_get_series_raw_assembles_daily(client):
     """This function checks that the raw objects of a daily MAX hold every year, newest first."""
     add_route("listaSeries", "error_range", params=lista(EURIBOR_3M, "MAX"), status=412)
@@ -547,6 +628,94 @@ def test_bad_bound_raises(client):
     """This function checks that a bound that is not a date fails before any request."""
     with pytest.raises(ValueError, match="Cannot parse"):
         client.get_observations(EURIBOR_1Y, start="soon")
+
+
+@pytest.mark.parametrize(
+    ("bad", "message"),
+    [
+        ("01/11/2026", "two readings"),
+        ("1-9-2025", "two readings"),
+        ("01.11.2026", "two readings"),
+        ("01/11/2026 00:00", "two readings"),
+        ("01/11/26", "four-digit year"),
+        ("26-11-01", "four-digit year"),
+        ("Nov 26", "four-digit year"),
+        ("1/11", "four-digit year"),
+        ("011126", "four-digit year"),
+        ("2026,10", "comma"),
+        ("2025,2026", "comma"),
+        (2026.10, "decimal number"),
+        ("25/13/2026", "Cannot parse"),
+    ],
+)
+@pytest.mark.parametrize("bound", ["start", "end"])
+def test_dates_that_can_be_misread_are_refused(client, bound, bad, message):
+    """This function checks that a date with two readings, or without a year, is refused before a request."""
+    with pytest.raises(ValueError, match=message) as error:
+        client.get_observations(EURIBOR_1Y, **{bound: bad})
+    if message != "Cannot parse":
+        assert "2026-11-01" in str(error.value)
+
+
+@responses.activate
+@pytest.mark.parametrize(
+    "bound",
+    [
+        "2026-10-15",
+        "20261015",
+        "2026/10/15",
+        "15/10/2026",
+        "10/15/2026",
+        "15.10.2026",
+        "15 Oct 2026",
+        dt.date(2026, 10, 15),
+        pd.Timestamp("2026-10-15"),
+    ],
+)
+def test_dates_with_one_reading(client, bound):
+    """This function checks the spellings of a day that leave no doubt, as a start and as an end."""
+    add_route("listaSeries", "lista_euribor_max_en")
+    after = client.get_observations(EURIBOR_1Y, start=bound)
+    assert after["date"].tolist() == [pd.Timestamp("2026-11-01")]
+    until = client.get_observations(EURIBOR_1Y, end=bound)
+    assert until["date"].max() == pd.Timestamp("2026-10-01")
+
+
+@responses.activate
+@pytest.mark.parametrize(
+    "bound", ["2026-10", "202610", "2026.10", "10/2026", "Oct 2026", "2026-M10"]
+)
+def test_months_with_one_reading(client, bound):
+    """This function checks the spellings of a month, which a bound covers as a whole."""
+    add_route("listaSeries", "lista_euribor_max_en")
+    frame = client.get_observations(EURIBOR_1Y, start=bound, end=bound)
+    assert frame["date"].tolist() == [pd.Timestamp("2026-10-01")]
+
+
+@responses.activate
+@pytest.mark.parametrize(
+    ("start", "end", "rows"),
+    [
+        ("2025-03-01", "2025-03-01", 1),
+        ("2025-03", "2025-03", 1),
+        ("2025-03", "2025", 10),
+        ("2025-12-31", "2025", 0),
+    ],
+)
+def test_start_inside_the_end_period(client, start, end, rows):
+    """This function checks that ``start`` is compared with the last day that ``end`` covers."""
+    add_route("listaSeries", "lista_euribor_max_en")
+    assert len(client.get_observations(EURIBOR_1Y, start=start, end=end)) == rows
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [("2026-05", "2026-01"), ("2026", "2025"), ("2025-03-02", "2025-03-01")],
+)
+def test_start_after_end_is_refused(client, start, end):
+    """This function checks that exchanged bounds raise, without a request."""
+    with pytest.raises(ValueError, match=rf"start \({start}\) is after end \({end}\)"):
+        client.get_observations(EURIBOR_1Y, start=start, end=end)
 
 
 @responses.activate

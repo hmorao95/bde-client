@@ -37,32 +37,40 @@ with BdEClient(lang="en") as client:
 What the options mean:
 
 - `codes` accepts one code (`"D_1NBAF472"`), a comma-separated string or a
-  list. Codes are case-sensitive. A `#` or `%` in a code is percent-encoded for
+  list of either. Codes are case-sensitive. A `#` or `%` in a code is percent-encoded for
   you (`%23`, `%25`), as the service requires.
 - `rango` is what the service is asked for: `"MAX"` (the default, the full
   history), a four-digit year (`"2024"` or `2024`), or a period code. The
   period codes depend on the series' frequency: daily `3M`, `12M`, `36M`;
-  monthly and quarterly `30M`, `60M`, `MAX`; annual `60M`, `MAX`. `None` asks
-  for the service's default, the shortest range for the frequency. The service
+  monthly and quarterly `30M`, `60M`, `MAX`; annual `60M`, `MAX`; half-yearly
+  none, only a year. The client also takes `MAX` for daily and half-yearly
+  series (see below). `None` asks for the service's default, the shortest range
+  for the frequency (the latest year for half-yearly series). The service
   rejects a code that does not suit a series (an error naming it is raised).
+  For a daily series, a year also brings the last business day of the year
+  before, as the service sends it; `rango="2026", start="2026"` leaves it out.
 - `start` and `end` then trim the result: `start="2020"`, `end="2024-Q2"`,
   `end="2024-06-15"`. A period (year, quarter, month) covers all of it, so
   `end="2024"` keeps all of 2024; a full date is inclusive. With `rango="MAX"`,
-  they also limit which years of a daily series are fetched.
+  they also limit which years of a daily or half-yearly series are fetched.
+  `start` after `end` is an error, and so is a date with two readings
+  (`01/09/2025`) or without a four-digit year (`26-11-01`): write
+  `2025-09-01`.
 - `lang` selects the language of descriptions and metadata, `"en"` (default) or
   `"es"`.
 
-### `rango="MAX"` and daily series
+### `rango="MAX"` for daily and half-yearly series
 
 The default asks for the full history of every series in one request. The
-service refuses `MAX` for daily series ("El rango MAX no es correcto"). When it
-does, the client looks up the frequencies with one latest-value request, asks
-again with `MAX` for the non-daily series, and fetches each daily series one
-calendar year per request, from its first year (or `start`) to its latest (or
-`end`). The 3-month Euribor (`D_DNBAD172`, since December 1998) takes about 30
+service refuses `MAX` for daily and half-yearly series ("El rango MAX no es
+correcto"). When it does, the client looks up the frequencies with one
+latest-value request, asks again with `MAX` for the other series, and fetches
+each daily or half-yearly series one calendar year per request, from its first
+year (or `start`) to its latest (or `end`). The 3-month Euribor (`D_DNBAD172`, since December 1998) takes about 30
 requests for its whole history (one per year since 1998), so about half a minute at the default rate;
-pass `start` to fetch less. Each yearly answer also holds the last business day
-of the year before; it is kept once.
+pass `start` to fetch less. No half-yearly series begins before 1998, so none
+takes longer. Each yearly answer for a daily series also holds the last
+business day of the year before; it is kept once.
 
 ## Tidy output
 
@@ -70,11 +78,18 @@ of the year before; it is kept once.
 
 | Column | Content |
 |---|---|
-| `date` | `datetime64[ns]`: the day for daily series; the first day of the month, quarter or year otherwise (the service already dates periods by their start) |
+| `date` | `datetime64[ns]`: the day for daily series; the first day of the month, quarter, half-year or year otherwise |
 | `series_code` | The BdE series code (string) |
 | `description` | The series' description (string, in the client's language) |
 | `value` | `float64`; `NaN` where the service has no value (for daily series, TARGET holidays) |
 | `unit` | The series' "Units" metadata (for example `Rate`, `Millions of euros`; Spanish `Porcentaje`), or its symbol (`%`, `M€`) when that is missing |
+
+The service dates months, quarters and years by their first day, but half-years
+by the first day of their last month: 1 June and 1 December. The client dates
+them 1 January and 1 July, so that every period has the date of its first day
+and a half-year stands on the row of the first or the third quarter in a wide
+table. `get_series_raw()` and the `raw` field of the models keep the service's
+dates.
 
 Rows are sorted by `series_code`, then `date`. `wide=True` gives `date` plus
 one column per series code. `as_polars=True` returns a `polars.DataFrame`
@@ -94,12 +109,12 @@ the API documentation does not describe them.
 `update_csv()` keeps a tidy CSV current. The first run writes the full history;
 later runs re-check, per series, the observations from `lookback_days` (730,
 two years, by default) before the last stored date, append new dates and
-overwrite values the BdE has revised. Older history is kept as stored; series
+overwrite values the BdE has revised. Older values are kept as stored; series
 not yet in the file are added in full; if nothing changed, the file is not
-touched. The update is wrapkit's `update_frame`: the file is sorted by series,
-description and date and has the same bytes on every run, and a stored file
-with columns other than the tidy ones raises
-`wrapkit.incremental.SchemaChangeError` instead of being rewritten.
+touched. The update is wrapkit's `update_frame`: the file is sorted by series
+and date and has the same bytes on every run, and a stored file with columns
+other than the tidy ones raises `wrapkit.incremental.SchemaChangeError` instead
+of being rewritten.
 
 ```python
 client = BdEClient()
@@ -107,9 +122,22 @@ client.update_csv("rates.csv", ["D_1NBAF472", "D_DNBAD172"])  # first run
 changed = client.update_csv("rates.csv")  # later: the rows added or revised
 ```
 
+A series has one description and one unit in the file. If you refresh a file
+in the other language, or the BdE rewords a series, all stored rows of the
+refreshed series take the new texts. If the values changed together with the
+unit (a new base year, for example), the rows from before the look-back window
+keep the old unit, because the new one would be wrong for them;
+`update_csv("rates.csv", lookback_days=36500)` replaces them once. Either case
+is reported once, as a warning on the `bde` logger (see Logging).
+
+A file with half-years dated 1 June and 1 December, written by version 0.2.0 or
+earlier, is refused with a message that says how to bring it in line: the new
+dates would stand beside the old ones.
+
 `new_observations(existing)` returns only the rows newer than each series' last
 date in `existing` (a tidy DataFrame or a CSV written by this library), without
-looking for revisions:
+looking for revisions. They carry the client's language, whatever the language
+of `existing`:
 
 ```python
 have = my_store.load()  # a tidy DataFrame
@@ -118,6 +146,10 @@ missing = client.new_observations(have)
 
 When every series is already stored, the fetch starts at the earliest
 look-back date, so a daily series is not re-read from its first year.
+
+`to_csv()`, `to_excel()` and `to_parquet()` write the file anew each time. When
+no observation lies between the bounds, as with a `start` after the last one,
+the file holds only the column names and a warning is logged.
 
 ## Cache
 
@@ -178,6 +210,10 @@ bde new-observations rates.csv
 bde --lang es latest D_1NBAF472 --log-level info --log-file bde.log
 ```
 
+Codes, data file names, ranges and dates are taken as typed; several codes can
+also be joined by commas (`A,B`). Quote a code with a `$`, which the shell would
+otherwise replace, as in `'A$B'`.
+
 An unknown code, a service error or an invalid argument prints a one-line
 `Error: ...` message and exits with status 1; the traceback goes to the log.
 
@@ -185,7 +221,9 @@ An unknown code, a service error or an invalid argument prints a one-line
 
 The library logs to the `bde` logger and stays silent until you attach a
 handler: each request (its query, HTTP status and time), cache hits and each
-series parsed at `DEBUG`, one summary per fetch, export or update at `INFO`.
+series parsed at `DEBUG`, one summary per fetch, export or update at `INFO`,
+and at `WARNING` an export without observations and what `update_csv()` did to
+stored descriptions and units.
 
 ```python
 import logging

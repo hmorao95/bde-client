@@ -7,20 +7,108 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Every fault below is in all versions since 0.1.0. "Stored files to fetch
+again", at the end of this section, says which files they left behind and how to
+recognise them.
+
+### Fixed
+
+- Half-yearly series (124 of the BdE's some 11,900; the API page does not name
+  this frequency) can be fetched without naming a year. The service refuses
+  `MAX`, and a request without a range, for them, so `get_observations()`, the
+  exports, `update_csv()`, `new_observations()` and `get_metadata()` failed, and
+  took the other series of the same call with them. They are now fetched one
+  year per request, as daily series are. `FREQUENCIES` names them (`S`,
+  `half-yearly`), so `bde metadata` does too.
+- `update_csv()` keeps one description and one unit per series. A file
+  refreshed in the other language, or after the BdE had reworded a series, took
+  the new texts only in the look-back window, and its dates could stand out of
+  order, since the file was sorted by description before date. All stored rows
+  of a refreshed series now take the new texts, with one warning in the log.
+  When the values changed together with the unit (a new base year), the older
+  rows keep their unit and the warning says how to replace them. Rows that only
+  took new texts are no longer in what `update_csv()` returns and counts. A file
+  with one description per series keeps its bytes.
+- Codes with a `#`, such as `DM_Z#ES0000A95`, work on the command line. Fire
+  read the `#` as the start of a comment and asked for `DM_Z`, "unknown", for 13
+  codes. Names of data files with a `#` are no longer cut either. The names given
+  to `--log-file` and `--cache-dir` still are, unless they stand in a second pair
+  of quotes: `--log-file '"run#1.log"'`.
+- Codes joined by commas (`A,B`) work whatever signs they hold, on the command
+  line and inside a list in Python. A code with dots joined to a daily one ended
+  in a `KeyError`.
+- `--start 2026.10` is October on the command line. It was read as the number
+  2026.1, which is January.
+- `latest`, `observations` and `new-observations` end each printed row once.
+  Redirected to a file on Windows, each row ended in two carriage returns and a
+  line feed, which many programs show as an empty line after every row.
+- The documentation says that a year asked for a daily series also brings the
+  last business day of the year before.
+
 ### Changed
 
+- Half-years are dated 1 January and 1 July. The service dates them 1 June and
+  1 December, by their last month (the BdE's series catalogue names both
+  quarters and half-years by their last month), and these dates were passed on.
+  The package documents the first day of the period, months, quarters and years
+  have it, and in a wide table the half-years now stand on the rows of the first
+  and the third quarter. This holds for the observations, `latest_frame()`,
+  `LatestValue.date` and `SeriesInfo.first_date` and `last_date`;
+  `get_series_raw()` and the `raw` fields keep the service's dates.
+  `update_csv()` and `new_observations()` refuse stored half-years with the old
+  dates, which would otherwise stand beside the new ones as other periods.
+- `start` after the end of `end` raises a `ValueError` before any request. It
+  gave no rows, and `to_csv()`, `to_excel()` and `to_parquet()` then replaced an
+  existing file by one that held only the header.
+- `to_csv()`, `to_excel()` and `to_parquet()` log a warning when there are no
+  observations, as with a `start` after the last one. The file holds only the
+  column names then, as before.
+- `start` and `end` refuse what has two readings (`01/09/2025`), no four-digit
+  year (`26-11-01`, `Nov 26`), a comma between two numbers (`2026,10`) or is a
+  decimal number (`2026.10` in Python), with the accepted forms in the message.
+  These were read as 9 January 2025, 26 November 2001, November of the year 1,
+  January 2026 and January 2026. Some forms that were read as meant are refused
+  with them: write `9/1/2025` for 1 September as `2025-09-01`, and `31-Dec-25` or
+  `31/12/25` as `2025-12-31`. Dates with one reading, such as `25/12/2026`, are
+  read as before.
 - `update_csv()` runs on wrapkit's shared update, `update_frame`, instead of
   chaining `read_existing`, `select_new`, `upsert` and `write_frame` itself.
-  What it adds, keeps and returns is unchanged, and so are the look-back
-  window and the file's bytes (sorted by series, description and date, `\n`
-  line endings). A stored file with columns other than the tidy ones now
-  raises `wrapkit.incremental.SchemaChangeError` and is left as it is; it used
-  to be rewritten without the extra columns.
+  The rows it adds and keeps, the look-back window and the file's bytes (`\n`
+  line endings) are the same as before. A stored file with columns other than
+  the tidy ones now raises `wrapkit.incremental.SchemaChangeError` and is left
+  as it is; it used to be rewritten without the extra columns.
 - Require wrapkit 0.11 (`wrapkit>=0.11,<0.12`). Nothing changes for users of this package: 0.11 adds a shared update engine (`wrapkit.incremental.update_frame`) that a later release may use.
 - Require wrapkit 0.10 (`wrapkit>=0.10,<0.11`). Every answer the client
   receives is now recorded with its time and hashes, and the client can record
   and replay snapshots; files written through `wrapkit.io.write_frame` are now
   the same bytes on every run and OS (CSV with `\n` line endings).
+
+### Stored files to fetch again
+
+- **Half-yearly series**, in files made with a year as `rango`: their rows are
+  dated 1 June and 1 December. `update_csv()` stops and names the series;
+  `bde metadata CODE` says `half-yearly`. Delete these rows, or the file, and
+  fetch the series again by its code, or take five months off the dates:
+  `df.loc[half, "date"] -= pd.DateOffset(months=5)`, where `df` was read with
+  `parse_dates=["date"]` and `half` picks these rows. Excel, Parquet and wide
+  files have the same dates: export them again.
+- **Files refreshed with `update_csv()` in another language, or after the BdE
+  reworded a series**: a series with more than one description or unit, which
+  `df.groupby("series_code")[["description", "unit"]].nunique()` shows. Every
+  value is right. The next `update_csv()` of the series puts the file in line. A
+  daily series refreshed long ago can still show two afterwards: run
+  `update_csv()` once with `lookback_days=36500`. Compute again what you derived
+  from the order of the rows, such as growth rates.
+- **Exports with exchanged bounds**: they hold only the header. Export them again
+  with `start` before `end`.
+- **Exports with a bound such as `01/11/2026`, `26-11-01` or `Nov 26`, or, on
+  the command line, a month typed as `2026.10`**: they begin or end at another
+  date than the one meant (11 January for `01/11/2026`, January for `2026.10`).
+  Compare the first and last date of the file with the bounds you gave.
+- **Output redirected to a file on Windows** (`bde observations ... > file`): an
+  empty line after each row. pandas skips these lines, so what it read is right.
+- **Files named with a `#` on the command line**: `rates#1.csv` was written as
+  `rates`, without the ending.
 
 ## [0.2.0] - 2026-12-18
 

@@ -39,6 +39,7 @@ from wrapkit.http import (
 )
 from wrapkit.incremental import (
     read_existing,  # For reading a stored CSV
+    select_new,  # For telling changed values from changed texts
     update_frame,  # For updating a stored CSV in place
 )
 from wrapkit.io import write_frame  # For writing CSV, Excel and Parquet files
@@ -50,9 +51,11 @@ from bde.exceptions import (
     SeriesNotFoundError,  # For unknown series codes
 )
 from bde.models import (
+    HALF_YEARLY,  # For the frequency the API page does not name
     LatestValue,  # For the latest-value records
     SeriesInfo,  # For the series metadata records
     api_date,  # For reading service timestamps
+    first_day,  # For dating half-years by their first day
 )
 
 if TYPE_CHECKING:
@@ -79,9 +82,9 @@ LANGUAGES = ("en", "es")
 
 #: The period codes ``rango`` accepts besides a four-digit year. Which ones a
 #: series takes depends on its frequency: daily ``3M``, ``12M``, ``36M``;
-#: monthly and quarterly ``30M``, ``60M``, ``MAX``; annual ``60M``, ``MAX``.
-#: :class:`BdEClient` also takes ``MAX`` for daily series (see
-#: :meth:`BdEClient.get_observations`).
+#: monthly and quarterly ``30M``, ``60M``, ``MAX``; annual ``60M``, ``MAX``;
+#: half-yearly none of them, only a year. :class:`BdEClient` also takes ``MAX``
+#: for daily and half-yearly series (see :meth:`BdEClient.get_observations`).
 RANGES = ("3M", "12M", "36M", "30M", "60M", "MAX")
 
 # The BdE publishes no request limit (the API page names none, read
@@ -113,8 +116,31 @@ _log = package_logger("bde")
 # The service's message for an unknown code: "La serie NOPE_XYZ no existe".
 _UNKNOWN_SERIES = re.compile(r"La serie (.+) no existe")
 
-# Pandas period aliases of the non-daily frequencies (dates are period starts).
+# Pandas period aliases of the frequencies that have one, besides daily (dates
+# are period starts; ``first_day`` in ``bde.models`` sees to the half-years).
 _PERIOD_ALIASES = {"M": "M", "Q": "Q", "A": "Y"}
+
+# A date with the year last, and what follows it: 25/12/2026, 01-11-2026 10:00.
+_YEAR_LAST = re.compile(r"^\s*(\d{1,2})[-/. ](\d{1,2})[-/. ](\d{4})(?!\d)(.*)$")
+# A year of four digits, alone or in 202611 and 20261101 (but not 011126).
+_YEAR = re.compile(r"(?<!\d)(?:\d{4}|(?:19|20)\d{4}|\d{8})(?!\d)")
+_MONTHS = 12
+
+# What identifies a stored row, and the order of the rows in a stored file.
+_KEY = ["series_code", "date"]
+# The texts of a row: they depend on the language, and the BdE may reword them.
+_LABELS = ["description", "unit"]
+# Values this close, relative to their size, count as the same observation.
+_SAME_VALUE = 1e-9
+# A look-back of a hundred years reaches the first date of every series.
+_WHOLE_HISTORY = 36500
+
+# The frequencies for which the service refuses ``MAX``, and a request without
+# a range. Series of these are asked for by year instead.
+_REFUSED: dict[str | None, tuple[str, ...]] = {
+    "MAX": ("D", HALF_YEARLY),
+    None: (HALF_YEARLY,),
+}
 
 # The status of the service's request-validation errors.
 _VALIDATION_ERROR = 412
@@ -388,7 +414,8 @@ class BdEClient(BaseClient):
 
         Returns:
             Columns ``series_code``, ``description`` (the short description),
-            ``frequency``, ``date``, ``value``, ``symbol`` and ``trend``.
+            ``frequency``, ``date`` (as :meth:`get_observations` dates it),
+            ``value``, ``symbol`` and ``trend``.
         """
         rows = [
             {
@@ -414,6 +441,9 @@ class BdEClient(BaseClient):
 
         One ``listaSeries`` request with the service's default (shortest)
         range, so it stays small; the observations it carries are ignored.
+        The service has no default range for half-yearly series: with one of
+        them in ``codes``, the client also asks for the latest values and for
+        the latest year of each half-yearly series.
 
         Args:
             codes: Series codes (see :meth:`get_latest`).
@@ -425,8 +455,7 @@ class BdEClient(BaseClient):
             SeriesNotFoundError: If any code is unknown to the service.
         """  # ruff: ignore[extraneous-docstring-exception] - raised by _get
         wanted = _normalise_codes(codes)
-        infos = [SeriesInfo.from_dict(item) for item in self._lista(wanted, None)]
-        return _in_order(infos, wanted, lambda s: s.code)
+        return [SeriesInfo.from_dict(item) for item in self._fetch(wanted, None)]
 
     def get_series_raw(
         self, codes: str | Iterable[str], rango: str | int | None = "MAX"
@@ -434,15 +463,17 @@ class BdEClient(BaseClient):
         """
         This method fetches the decoded ``listaSeries`` objects of one or more series.
 
-        For ``rango="MAX"`` the daily series are assembled year by year (the
-        service refuses ``MAX`` for them); their ``fechas`` and ``valores``
-        then hold the whole history, newest first, with the one-day overlap
-        between years left in.
+        For ``rango="MAX"`` the daily and half-yearly series are assembled
+        year by year (the service refuses ``MAX`` for them); their ``fechas``
+        and ``valores`` then hold the whole history, newest first, with the
+        one-day overlap between years of a daily series left in. The dates are
+        the service's: half-years are dated 1 June and 1 December here.
 
         Args:
             codes: Series codes (see :meth:`get_latest`).
             rango: ``MAX`` (default), a period code from :data:`RANGES`, a
-                four-digit year, or ``None`` for the service's default range.
+                four-digit year, or ``None`` for the service's default range
+                (the latest year for half-yearly series, which have none).
 
         Returns:
             The raw objects, in the requested order.
@@ -457,49 +488,54 @@ class BdEClient(BaseClient):
         end_year: int | None = None,
     ) -> list[dict[str, Any]]:
         """
-        This method fetches ``listaSeries`` objects, assembling daily ``MAX`` by year.
+        This method fetches ``listaSeries`` objects, by year where the service refuses the range.
 
-        ``MAX`` is tried for every code at once; only if the service refuses
-        it (a daily series is among them) are the frequencies looked up.
+        The range is tried for every code at once; only if the service
+        refuses it (``MAX`` with a daily or half-yearly series among them, no
+        range with a half-yearly one) are the frequencies looked up.
 
         Args:
             codes: Normalised series codes.
             rango: Normalised range.
-            start_year: First year a daily ``MAX`` fetch needs, if bounded.
-            end_year: Last year a daily ``MAX`` fetch needs, if bounded.
+            start_year: First year a ``MAX`` fetch by year needs, if bounded.
+            end_year: Last year a ``MAX`` fetch by year needs, if bounded.
 
         Returns:
             One object per series, in the order of ``codes``.
 
         Raises:
             BdEHTTPError: If the service refuses the request for another
-                reason than a daily series' ``MAX``.
+                reason than the ones above.
         """
-        if rango != "MAX":
+        if rango not in _REFUSED:
             return _in_order(self._lista(codes, rango), codes, _code_of)
         try:
             return _in_order(self._lista(codes, rango), codes, _code_of)
         except BdEHTTPError as exc:
-            # The service refuses MAX for daily series ("El rango MAX no es
-            # correcto"); anything else is a real error.
+            # "El rango MAX no es correcto", or "El rango -1 no es correcto"
+            # without a range; anything else is a real error.
             if (
                 exc.status_code != _VALIDATION_ERROR
                 or "rango" not in exc.detail.lower()
             ):
                 raise
         # The latest-value request (one call for every code) tells which
-        # series are daily.
+        # series the service refuses the range for.
         latest = {v.code: v for v in self.get_latest(codes)}
-        daily = [c for c in codes if latest[c].frequency == "D"]
-        others = [c for c in codes if c not in daily]
-        payloads: list[dict[str, Any]] = self._lista(others, "MAX") if others else []
-        payloads.extend(
-            self._daily_history(c, latest[c].date.year, start_year, end_year)
-            for c in daily
-        )
+        by_year = [c for c in codes if latest[c].frequency in _REFUSED[rango]]
+        others = [c for c in codes if c not in by_year]
+        payloads: list[dict[str, Any]] = self._lista(others, rango) if others else []
+        for code in by_year:
+            last_year = latest[code].date.year
+            if rango is None:
+                payloads.extend(self._lista([code], str(last_year)))
+            else:
+                payloads.append(
+                    self._history_by_year(code, last_year, start_year, end_year)
+                )
         return _in_order(payloads, codes, _code_of)
 
-    def _daily_history(
+    def _history_by_year(
         self,
         code: str,
         last_year: int,
@@ -507,15 +543,15 @@ class BdEClient(BaseClient):
         end_year: int | None,
     ) -> dict[str, Any]:
         """
-        This method assembles a daily series' history from one request per year.
+        This method assembles a daily or half-yearly series' history from one request per year.
 
         The latest year is fetched first: its answer names the first period
-        (``fechaInicio``), which bounds the loop. Each yearly answer also holds
-        the last business day of the year before; the frame builder drops
-        those duplicates.
+        (``fechaInicio``), which bounds the loop. Each yearly answer of a
+        daily series also holds the last business day of the year before; the
+        frame builder drops those duplicates.
 
         Args:
-            code: The daily series code.
+            code: The series code.
             last_year: Year of the series' latest value.
             start_year: First year needed, or ``None`` for the series' start.
             end_year: Last year needed, or ``None`` for the latest year.
@@ -534,9 +570,7 @@ class BdEClient(BaseClient):
             part = self._lista([code], str(year))[0]
             dates.extend(part.get("fechas") or [])
             values.extend(part.get("valores") or [])
-        _log.debug(
-            "Series %s: %d daily rows from %d to %d", code, len(dates), low, last_year
-        )
+        _log.debug("Series %s: %d rows from %d to %d", code, len(dates), low, last_year)
         return {**newest, "fechas": dates, "valores": values}
 
     # -- observations ------------------------------------------------------
@@ -580,21 +614,28 @@ class BdEClient(BaseClient):
 
         The default ``rango="MAX"`` asks for the full history: one request
         for all the series. The service refuses ``MAX`` when any of them is
-        daily; the client then asks for the latest values (one request) to
-        learn the frequencies, fetches the other series with ``MAX`` in one
-        request, and each daily series one year per request (only the years
-        between ``start`` and ``end`` when given).
+        daily or half-yearly; the client then asks for the latest values (one
+        request) to learn the frequencies, fetches the other series with
+        ``MAX`` in one request, and each daily or half-yearly series one year
+        per request (only the years between ``start`` and ``end`` when given).
 
         Args:
             codes: A series code, a comma-separated string of codes, or an
                 iterable of codes.
             rango: ``"MAX"`` (default), a period code (``"3M"``, ``"12M"``,
-                ``"36M"`` for daily series; ``"30M"``, ``"60M"`` for the
-                others), a four-digit year, or ``None`` for the service's
-                default (the shortest range for the frequency). The service
-                rejects a code that does not suit a series' frequency.
+                ``"36M"`` for daily series; ``"30M"``, ``"60M"`` for monthly
+                and quarterly ones, ``"60M"`` for annual ones), a four-digit
+                year, or ``None`` for the service's default (the shortest
+                range for the frequency; the latest year for half-yearly
+                series, which have none). The service rejects a code that
+                does not suit a series' frequency. For a daily series, a year
+                also brings the last business day of the year before, as the
+                service sends it; give the year as ``start`` too to leave it
+                out.
             start: Keep observations on or after this date or period
                 (``"2020"``, ``"2020-Q2"``, ``"2020-06"``, ``"2020-06-15"``).
+                A date with two readings, such as ``"01/09/2020"``, is
+                refused.
             end: Keep observations up to this date or period; a period covers
                 all of it (``"2024"`` keeps all of 2024).
             wide: When ``True``, pivot to ``date`` plus one column per series
@@ -604,7 +645,9 @@ class BdEClient(BaseClient):
 
         Returns:
             The tidy long shape: ``date`` (``datetime64[ns]``, the day for
-            daily series and the first day of the period otherwise),
+            daily series and the first day of the period otherwise; the
+            service dates half-years 1 June and 1 December, here they are
+            1 January and 1 July, on the rows of the first and third quarter),
             ``series_code``, ``description``, ``value`` (``float64``, NaN where
             the service has no value) and ``unit`` (the series' "Units"
             metadata, or its symbol when that is missing), sorted by series
@@ -612,8 +655,9 @@ class BdEClient(BaseClient):
 
         Raises:
             SeriesNotFoundError: If any code is unknown to the service.
-            ValueError: If ``rango`` is not a known period code or year, or a
-                bound cannot be parsed.
+            ValueError: If ``rango`` is not a known period code or year, a
+                bound cannot be parsed or has two readings, or ``start`` is
+                after ``end``.
         """  # ruff: ignore[extraneous-docstring-exception] - raised by _get and the helpers
         wanted = _normalise_codes(codes)
         bounds = _bounds(start, end)
@@ -642,6 +686,9 @@ class BdEClient(BaseClient):
         """
         This method fetches observations and writes them to a CSV file.
 
+        When there are none, the file holds only the column names and a
+        warning is logged.
+
         Args:
             path: Destination CSV path.
             codes: Series codes (see :meth:`get_observations`).
@@ -657,7 +704,7 @@ class BdEClient(BaseClient):
         frame = self.get_observations(
             codes, rango=rango, start=start, end=end, wide=wide
         )
-        write_frame(frame, path, "csv")
+        _write(frame, path, "csv")
         _log.info("Wrote %d rows to %s", len(frame), path)
         return len(frame)
 
@@ -674,6 +721,9 @@ class BdEClient(BaseClient):
         """
         This method fetches observations and writes them to an Excel workbook (sheet ``data``).
 
+        When there are none, the file holds only the column names and a
+        warning is logged.
+
         Args:
             path: Destination ``.xlsx`` path.
             codes: Series codes (see :meth:`get_observations`).
@@ -689,7 +739,7 @@ class BdEClient(BaseClient):
         frame = self.get_observations(
             codes, rango=rango, start=start, end=end, wide=wide
         )
-        write_frame(frame, path, "excel")
+        _write(frame, path, "excel")
         _log.info("Wrote %d rows to %s", len(frame), path)
         return len(frame)
 
@@ -706,6 +756,9 @@ class BdEClient(BaseClient):
         """
         This method fetches observations and writes them to a Parquet file.
 
+        When there are none, the file holds only the column names and a
+        warning is logged.
+
         Args:
             path: Destination ``.parquet`` path.
             codes: Series codes (see :meth:`get_observations`).
@@ -721,7 +774,7 @@ class BdEClient(BaseClient):
         frame = self.get_observations(
             codes, rango=rango, start=start, end=end, wide=wide
         )
-        written = write_frame(frame, path, "parquet")
+        written = _write(frame, path, "parquet")
         _log.info("Wrote %d rows to %s", len(frame), written)
         return written
 
@@ -738,7 +791,8 @@ class BdEClient(BaseClient):
         For each series the latest stored ``date`` is the cutoff and only
         strictly later rows are returned; series absent from ``existing`` come
         in full. Unlike :meth:`update_csv`, revised older values are not
-        looked for.
+        looked for. The rows carry the description and unit in the client's
+        language, whatever the language of ``existing``.
 
         Args:
             existing: A tidy DataFrame, a CSV written by this library, or
@@ -747,9 +801,14 @@ class BdEClient(BaseClient):
 
         Returns:
             Only the new rows, in the tidy shape.
-        """
+
+        Raises:
+            ValueError: If ``existing`` dates half-years 1 June and 1 December
+                (see :meth:`update_csv`).
+        """  # ruff: ignore[extraneous-docstring-exception] - raised by the helpers
         existing_df = _load_existing(existing)
-        return self._fetch_after(existing_df, codes, lookback_days=None)
+        _, fresh = self._fetch_after(existing_df, codes, lookback_days=None)
+        return fresh
 
     def update_csv(
         self,
@@ -765,13 +824,21 @@ class BdEClient(BaseClient):
         runs compare, for each series, the fetched observations from
         ``lookback_days`` before its last stored date onwards with what the
         file holds, since the BdE revises recent figures. Rows are upserted on
-        series code and date: new dates are appended, and revised values (or
-        units or descriptions) overwrite the stored ones; older history is kept
-        as stored. Series not yet in the file are added in full. The file is
-        left untouched when nothing is new or revised. The update is wrapkit's
-        ``update_frame``: the file is sorted by series, description and date,
-        and has the same bytes on every run. A stored file with columns other
-        than the tidy ones raises ``wrapkit.incremental.SchemaChangeError``.
+        series code and date: new dates are appended, and revised values
+        overwrite the stored ones; older values are kept as stored. Series not
+        yet in the file are added in full. The file is left untouched when
+        nothing is new or revised. The update is wrapkit's ``update_frame``:
+        the file is sorted by series and date, and has the same bytes on every
+        run. A stored file with columns other than the tidy ones raises
+        ``wrapkit.incremental.SchemaChangeError``.
+
+        A series keeps one description and one unit. When they differ from the
+        stored ones because the file was made in the other language, or the
+        BdE reworded them, every stored row of the updated series takes the
+        new ones and a warning in the log names the series. When the values
+        changed with them (a new base year, say), the older rows keep theirs,
+        since the new unit would be wrong for them; the warning then says how
+        to fetch these rows again.
 
         Args:
             path: The CSV file to create or update.
@@ -782,25 +849,37 @@ class BdEClient(BaseClient):
                 re-checks only the last stored date).
 
         Returns:
-            The rows newly added or revised (empty when the file was current).
+            The rows newly added or whose value was revised (empty when the
+            file was current). Rows that only took another description or unit
+            are not among them.
 
         Raises:
-            ValueError: If ``lookback_days`` is negative.
+            ValueError: If ``lookback_days`` is negative, or the file dates
+                the half-years of a series 1 June and 1 December, as files
+                written by version 0.2.0 or earlier with a year as ``rango``
+                do. Delete those rows, or take five months off their dates.
         """
         if lookback_days < 0:
             msg = f"lookback_days must be zero or more, got {lookback_days!r}"
             raise ValueError(msg)
         csv_path = Path(path)
         existing_df = _load_existing(csv_path)
-        fresh = self._fetch_after(existing_df, codes, lookback_days=lookback_days)
+        fetched, fresh = self._fetch_after(
+            existing_df, codes, lookback_days=lookback_days
+        )
+        relabelled = _relabelled(existing_df, fetched, csv_path)
+        if not relabelled.empty:
+            # update_frame keeps the last row of a date that is in both.
+            fresh = pd.concat([relabelled, fresh], ignore_index=True)
         result = update_frame(
             csv_path,
             fresh,
-            ["series_code", "date"],
-            [*TIDY_DIMS, "date"],
-            value_cols=["value", "unit", "description"],
+            _KEY,
+            _KEY,
+            value_cols=["value", *_LABELS],
             number_cols=["value"],
         )
+        changes = select_new(result.changes, existing_df, _KEY, ["value"])
         if result.created:
             _log.info("Created %s with %d rows", csv_path, result.rows)
         elif not result.written:
@@ -808,11 +887,11 @@ class BdEClient(BaseClient):
         else:
             _log.info(
                 "Added or revised %d observations in %s (%d rows total)",
-                len(result.changes),
+                len(changes),
                 csv_path,
                 result.rows,
             )
-        return result.changes
+        return changes
 
     def _fetch_after(
         self,
@@ -820,7 +899,7 @@ class BdEClient(BaseClient):
         codes: str | Iterable[str] | None,
         *,
         lookback_days: int | None,
-    ) -> pd.DataFrame:
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
         """
         This method fetches the target series, keeping rows past each stored series' cutoff.
 
@@ -839,7 +918,8 @@ class BdEClient(BaseClient):
                 strictly-newer cutoff.
 
         Returns:
-            The fetched rows past each series' cutoff, in the tidy shape.
+            All the fetched rows, and those past each series' cutoff, in the
+            tidy shape.
 
         Raises:
             ValueError: If no series can be determined (empty ``existing_df``
@@ -861,11 +941,13 @@ class BdEClient(BaseClient):
             last_seen = {str(code): pd.Timestamp(ts) for code, ts in maxima.items()}
         window = pd.Timedelta(days=lookback_days or 0)
 
-        start: str | None = None
+        start_year: int | None = None
         if wanted and all(c in last_seen for c in wanted):
-            earliest = min(last_seen[c] for c in wanted) - window
-            start = earliest.date().isoformat()
-        fresh = self.get_observations(wanted, start=start)
+            start_year = (min(last_seen[c] for c in wanted) - window).year
+        payloads = self._fetch(wanted, "MAX", start_year=start_year)
+        _refuse_old_half_years(existing_df, payloads)
+        fetched = fresh = _to_tidy(payloads)
+        _log.info("Fetched %d observations for %d series", len(fetched), len(wanted))
 
         if not fresh.empty and last_seen:
             cutoff = pd.to_datetime(fresh["series_code"].astype(str).map(last_seen))
@@ -880,7 +962,7 @@ class BdEClient(BaseClient):
             len(fresh),
             len(wanted),
         )
-        return fresh
+        return fetched, fresh
 
 
 # --------------------------------------------------------------------------- #
@@ -967,12 +1049,36 @@ def _in_order[T](items: list[T], codes: list[str], key: Callable[[T], str]) -> l
     return sorted(items, key=lambda item: rank.get(key(item), len(codes)))
 
 
+def _write(
+    frame: pd.DataFrame, path: str | Path, kind: Literal["csv", "excel", "parquet"]
+) -> Path:
+    """
+    This function writes a table, with a warning in the log when it has no rows.
+
+    ``start`` can lie after the last observation, which only the answer tells.
+    The file is written anew then too, so that it never keeps older rows that
+    do not belong to the bounds.
+
+    Args:
+        frame: The rows to write.
+        path: The destination.
+        kind: The format, as ``write_frame`` names it.
+
+    Returns:
+        The path written.
+    """
+    if frame.empty:
+        _log.warning("No observations found: %s holds only the column names", path)
+    return write_frame(frame, path, kind)
+
+
 def _normalise_codes(codes: str | Iterable[str]) -> list[str]:
     """
     This function turns the ``codes`` argument into a list of distinct codes.
 
     Args:
-        codes: One code, a comma-separated string, or an iterable of codes.
+        codes: One code, a comma-separated string, or an iterable of either
+            (no code of the BdE holds a comma).
 
     Returns:
         The codes, stripped, without duplicates, in their first order.
@@ -980,8 +1086,9 @@ def _normalise_codes(codes: str | Iterable[str]) -> list[str]:
     Raises:
         ValueError: If no code is given.
     """
-    raw = codes.split(",") if isinstance(codes, str) else [str(c) for c in codes]
-    wanted = list(dict.fromkeys(c.strip() for c in raw if c.strip()))
+    given = [codes] if isinstance(codes, str) else [str(c) for c in codes]
+    raw = [c.strip() for text in given for c in text.split(",")]
+    wanted = list(dict.fromkeys(c for c in raw if c))
     if not wanted:
         msg = "Give at least one BdE series code."
         raise ValueError(msg)
@@ -1015,6 +1122,45 @@ def _normalise_rango(rango: str | int | None) -> str | None:
     raise ValueError(msg)
 
 
+def _date_label(value: object) -> str:
+    """
+    This function checks that a bound has one reading, and returns it as text.
+
+    A slip here would go unseen: pandas reads ``01/11/2026`` as 11 January,
+    ``Nov 26`` as November of the year 1, and ``2026,10`` as January.
+
+    Args:
+        value: The bound: text, or a date or timestamp object.
+
+    Returns:
+        The text; a date with the day or the month first as ``YYYY-MM-DD``.
+
+    Raises:
+        ValueError: If the bound has two readings, has no four-digit year, is
+            a decimal number or holds a comma between two numbers.
+    """
+    forms = "Write a date as 2026-11-01, a period as 2026-11, 2026-Q4 or 2026."
+    label = str(value)
+    if isinstance(value, float):
+        # 2026.10 is the number 2026.1: October cannot be told from January.
+        msg = f"A bound cannot be a decimal number, got {label}. {forms}"
+        raise ValueError(msg)  # ruff: ignore[type-check-without-type-error] - like every other bad bound
+    if re.search(r"\d,\d", label):
+        msg = f"A comma stands between two numbers in {label!r}. {forms}"
+        raise ValueError(msg)
+    if any(c.isdigit() for c in label) and not _YEAR.search(label):
+        msg = f"No four-digit year in {label!r}. {forms}"
+        raise ValueError(msg)
+    if (match := _YEAR_LAST.match(label)) is None:
+        return label
+    first, second, year, rest = match.groups()
+    day, month = sorted((int(first), int(second)), reverse=True)
+    if day != month and day <= _MONTHS:
+        msg = f"{label!r} has two readings: day or month first. {forms}"
+        raise ValueError(msg)
+    return f"{year}-{month:02}-{day:02}{rest}"
+
+
 def _bounds(
     start: str | None, end: str | None
 ) -> tuple[pd.Timestamp | None, tuple[pd.Timestamp, bool] | None]:
@@ -1029,13 +1175,20 @@ def _bounds(
         The first instant of ``start``, and the upper bound with whether it is
         inclusive: a period (year, quarter, month) ends at the exclusive start
         of the next one; a full date is inclusive.
+
+    Raises:
+        ValueError: If ``start`` is after the end of ``end``. No observation
+            can lie between them, and an export would hold none.
     """
-    low = period_start(str(start)) if start is not None else None
+    low = period_start(_date_label(start)) if start is not None else None
     high: tuple[pd.Timestamp, bool] | None = None
     if end is not None:
-        label = str(end)
+        label = _date_label(end)
         bound = period_end(label)
         high = (bound, bound == period_start(label))
+        if low is not None and low > _last_instant(high):
+            msg = f"start ({start}) is after end ({end})."
+            raise ValueError(msg)
     return low, high
 
 
@@ -1079,6 +1232,99 @@ def _filter_dates(
     return frame[mask].reset_index(drop=True)
 
 
+def _relabelled(
+    stored: pd.DataFrame, fetched: pd.DataFrame, path: Path
+) -> pd.DataFrame:
+    """
+    This function returns the stored rows that take their series' present description and unit.
+
+    The texts change with the language and when the BdE rewords them; the
+    values then stay. A new unit that comes with other values (a new base
+    year) must not be written on the old values. The two are told apart by the
+    dates that are both stored and fetched.
+
+    Args:
+        stored: The stored rows, in the tidy shape.
+        fetched: All the fetched rows, in the tidy shape.
+        path: The stored file, for the log.
+
+    Returns:
+        Those rows with the present texts (often none).
+    """
+    texts = fetched.drop_duplicates("series_code").set_index("series_code")[_LABELS]
+    rows = stored[stored["series_code"].isin(texts.index)].sort_values("date")
+    # A blank text comes back from a CSV as a missing one.
+    old = rows[_LABELS].fillna("")
+    new = texts.loc[rows["series_code"]].fillna("").set_axis(rows.index)
+    differ = (old != new).any(axis=1)
+    if not differ.any():
+        return rows[differ]
+
+    # One group per series and stored text, compared on the common dates.
+    groups = [rows["series_code"], old["description"], old["unit"]]
+    now = rows[_KEY].merge(fetched, on=_KEY, how="left")["value"].set_axis(rows.index)
+    # A zero is the same in every unit, so it says nothing about the others.
+    known = differ & rows["value"].notna() & now.notna() & (now != 0)
+    close = (rows["value"] - now).abs() <= _SAME_VALUE * now.abs()
+    # The BdE may have revised some values since; half of them settle it.
+    share = close.where(known).astype("float64").groupby(groups).transform("mean")
+    same = differ & (share >= 0.5)  # ruff: ignore[magic-value-comparison] - explained above
+    if same.any():
+        _log.warning(
+            "The stored rows of %s in %s take the description and unit the "
+            "service gives now",
+            ", ".join(rows.loc[same, "series_code"].unique()),
+            path,
+        )
+    # Once the latest stored row has the present texts, this was said before.
+    latest = ~rows["series_code"].duplicated(keep="last")
+    kept = rows.loc[differ & ~same & latest, "series_code"].unique()
+    if len(kept):
+        _log.warning(
+            "The description or unit of %s changed, and the values do not show "
+            "that the unit is still the same: the rows in %s from before the "
+            "look-back window keep the old ones. Run update_csv once with "
+            "lookback_days=%d to replace them",
+            ", ".join(kept),
+            path,
+            _WHOLE_HISTORY,
+        )
+    taken = rows[same].copy()
+    taken[_LABELS] = new[same]
+    return taken
+
+
+def _refuse_old_half_years(
+    stored: pd.DataFrame, payloads: list[dict[str, Any]]
+) -> None:
+    """
+    This function refuses stored half-years dated by their last month.
+
+    Up to version 0.2.0 the client passed on the service's dates, 1 June and
+    1 December. New rows, dated 1 January and 1 July, would stand beside them
+    as if they were other periods.
+
+    Args:
+        stored: The stored rows, in the tidy shape.
+        payloads: The fetched ``listaSeries`` objects, which name the
+            frequencies.
+
+    Raises:
+        ValueError: If a half-yearly series has stored rows of June or December.
+    """
+    half = [_code_of(p) for p in payloads if p.get("codFrecuencia") == HALF_YEARLY]
+    rows = stored[stored["series_code"].isin(half)]
+    old = rows.loc[rows["date"].dt.month.isin([6, 12]), "series_code"].unique()
+    if len(old):
+        msg = (
+            f"The stored rows of {', '.join(old)} date half-years 1 June and "
+            "1 December, as versions up to 0.2.0 did; they are now dated 1 January "
+            "and 1 July. Delete these rows (or the file) and fetch the series again "
+            "by its code, or take five months off their dates."
+        )
+        raise ValueError(msg)
+
+
 def _period_dates(dates: list[str], frequency: str) -> pd.Series:
     """
     This function turns service timestamps into the tidy ``date`` of their frequency.
@@ -1091,7 +1337,9 @@ def _period_dates(dates: list[str], frequency: str) -> pd.Series:
         The dates (``datetime64[ns]``): the day for daily series and the
         first day of the period otherwise.
     """
-    days = pd.to_datetime(pd.Series([api_date(d) for d in dates], dtype="object"))
+    days = pd.to_datetime(
+        pd.Series([first_day(d, frequency) for d in dates], dtype="object")
+    )
     alias = _PERIOD_ALIASES.get(frequency)
     if alias is None or days.empty:
         return days.astype("datetime64[ns]")

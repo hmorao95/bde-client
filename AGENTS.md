@@ -22,8 +22,9 @@ Layout:
     brings the session, `close` and `with`, the User-Agent, the timeout, the
     retries, the throttle and the opt-in cache), the whole HTTP and data
     layer, plus the tidy, filtering and incremental helpers.
-  - `models.py`: frozen dataclasses `LatestValue`, `SeriesInfo` and the
-    service-date parser `api_date`.
+  - `models.py`: frozen dataclasses `LatestValue`, `SeriesInfo`, the
+    service-date parser `api_date` and `first_day`, which dates half-years by
+    their first day.
   - `exceptions.py`: `BdEError` and its subclasses.
   - `cli.py`: the Fire CLI (`BdECLI`; `main`, which returns the command's
     value for callers and tests; `cli`, the console-script entry point
@@ -39,13 +40,14 @@ Layout:
 Shared plumbing comes from [`wrapkit`](https://github.com/hmorao95/wrapkit),
 from PyPI (`wrapkit>=0.11,<0.12` in `pyproject.toml`): the client base class
 (`wrapkit.client.BaseClient`), the package logger and CLI logging, the CLI runner (`wrapkit.cli.run`, which returns the command's
-value) and `as_text`, the disk cache, retries and the throttle, the tidy
+value) and `set_parse_fns`, the disk cache, retries and the throttle, the tidy
 shape's column order/dtypes/sort, period bounds (`period_start`/`period_end`),
 polars conversion, the incremental helpers (`read_existing`, and `update_frame`
-for `update_csv`) and every file write (`wrapkit.io.write_frame`; write files only
+and `select_new` for `update_csv`) and every file write (`wrapkit.io.write_frame`; write files only
 through it). Fix shared bugs there, release it to PyPI, then raise the bound
-here. These stay here: request building, the daily `MAX` year loop, response
-parsing, the tidy `date` rule and the inclusive full-date `end` bound.
+here. These stay here: request building, the year loop that stands in for `MAX`
+(daily and half-yearly series), response parsing, the tidy `date` rule, the
+inclusive full-date `end` bound and the refusal of dates with two readings.
 
 ## Setup
 
@@ -136,9 +138,13 @@ versions in `uv.lock` if it moved them past those.
 - **Secrets**: none are needed today. If credentials are ever required, read
   them from environment variables; never commit, log or cache them.
 - **Line length**: formatter targets 88; `E501` allows up to 150.
-- **Imports**: fire is imported lazily (inside wrapkit's `run`) on purpose.
+- **Imports**: fire is imported lazily (inside wrapkit's `run` and
+  `_register_parsers` in `cli.py`) on purpose.
+- **CLI options**: the series codes need Fire's default parser set to text (a `#`
+  starts a comment otherwise), and that parser applies to every option without
+  one of its own. Name a new option in `_register_parsers`; a test checks it.
 
-## Service quirks (verified 2026-12-11)
+## Service quirks (verified 2026-12-11, half-yearly series 2026-12-25)
 
 - Answers are gzip-encoded (`requests` decodes them). Validation errors are
   HTTP 412 with JSON `{errNum, errMsgUsr, errMsgDebug}` (Spanish text, e.g.
@@ -149,8 +155,15 @@ versions in `uv.lock` if it moved them past those.
 - `listaSeries` refuses `MAX` for daily series and any year before a series'
   first year or after the current one. A yearly daily answer also holds the
   last business day of the previous year.
+- Half-yearly series (`codFrecuencia` `S`, 124 of some 11,900; the API page does
+  not name them) accept only a year. `MAX` and `60M` are refused, and so is a
+  request without `rango` ("El rango -1 no es correcto"). They are dated by the
+  first day of their last month: the BdE's series catalogue names quarters and
+  half-years by their last month, and there the quarter that the service dates
+  1 January is `MAR`, while the half-year it dates 1 June is `JUN`. None begins
+  before 1998.
 - Dates are `YYYY-MM-DDT09:15:00Z` (08:15 in summer); monthly, quarterly and
-  annual dates are period starts. `fechas` and `valores` are newest first;
+  annual dates are period starts, half-yearly ones are 1 June and 1 December. `fechas` and `valores` are newest first;
   daily values are `null` on TARGET holidays.
 - `simbolo` may hold HTML entities (`M&euro;`); `informacion` titles are
   language-dependent ("Units"/"Unidades"), the English observation count uses a
