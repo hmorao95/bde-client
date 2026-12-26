@@ -12,6 +12,7 @@ from bde.models import (
     SeriesInfo,  # For the series metadata record
     _count,  # For parsing observation counts
     api_date,  # For reading service timestamps
+    first_day,  # For the first day of a period
 )
 from tests.conftest import (
     EURIBOR_1Y,  # For the one-year Euribor code
@@ -30,6 +31,22 @@ def test_api_date_rejects_other_text():
     """This function checks that text that does not start with an ISO date raises."""
     with pytest.raises(ValueError, match="Unexpected date"):
         api_date("Nov 2026")
+
+
+@pytest.mark.parametrize(
+    ("day", "frequency", "expected"),
+    [
+        ("2025-06-01", "S", dt.date(2025, 1, 1)),
+        ("2025-12-01", "S", dt.date(2025, 7, 1)),
+        ("2025-01-01", "S", dt.date(2025, 1, 1)),
+        ("2025-07-01", "S", dt.date(2025, 7, 1)),
+        ("2025-06-01", "M", dt.date(2025, 6, 1)),
+        ("2025-12-31", "D", dt.date(2025, 12, 31)),
+    ],
+)
+def test_first_day_of_a_half_year(day, frequency, expected):
+    """This function checks that a half-year begins in January or July; other dates are kept."""
+    assert first_day(f"{day}T09:15:00Z", frequency) == expected
 
 
 @pytest.mark.parametrize(
@@ -103,14 +120,14 @@ def test_series_info_daily_count_has_thousands_separator():
 
 def test_series_info_minimal():
     """This function checks that missing optional fields default sensibly."""
-    info = SeriesInfo.from_dict({"serie": "X", "codFrecuencia": "S"})
+    info = SeriesInfo.from_dict({"serie": "X", "codFrecuencia": "W"})
 
     assert not info.description
     assert info.units is None
     assert info.first_date is None
     assert info.decimals is None
     assert info.info == {}
-    assert info.frequency_name == "S"
+    assert info.frequency_name == "W"
 
 
 def test_frequencies():
@@ -119,5 +136,6 @@ def test_frequencies():
         "D": "daily",
         "M": "monthly",
         "Q": "quarterly",
+        "S": "half-yearly",
         "A": "annual",
     }

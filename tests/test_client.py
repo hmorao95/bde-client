@@ -24,6 +24,7 @@ from bde.client import (
     _normalise_rango,  # For the period argument helper
 )
 from tests.conftest import (
+    APPRAISALS,  # For the half-yearly code
     BASE,  # For the service's base URL
     DEBT,  # For the public-debt code
     DEFICIT,  # For the deficit code
@@ -31,8 +32,11 @@ from tests.conftest import (
     EURIBOR_3M,  # For the three-month Euribor code
     GOODS,  # For the goods-trade code
     add_route,  # For registering a recorded answer
+    half_years,  # For a half-yearly answer
+    latest_half_year,  # For the latest half-year
     lista,  # For the exact ``listaSeries`` query
     load,  # For loading a recorded answer
+    serve_half_years,  # For the service's answers for a half-yearly series
 )
 
 # --------------------------------------------------------------------------- #
@@ -475,6 +479,64 @@ def test_mixed_frequencies_with_max(client):
     assert len(responses.calls) == 4
     assert set(frame["series_code"]) == {EURIBOR_3M}
     assert frame["date"].min() == pd.Timestamp("2026-12-01")
+
+
+@responses.activate
+def test_half_yearly_max_is_assembled_year_by_year(client):
+    """This function checks that half-yearly series, for which the service refuses MAX, come in full by default."""
+    serve_half_years()
+    frame = client.get_observations(APPRAISALS)
+
+    # MAX (refused), the latest values, then 2026, 2025 and 2024.
+    assert len(responses.calls) == 5
+    assert frame["value"].tolist() == [202412, 20256, 202512, 20266]
+    assert frame["unit"].unique().tolist() == ["Units"]
+
+
+@responses.activate
+def test_half_years_are_dated_by_their_first_day(client):
+    """This function checks that half-years share the rows of the first and the third quarter."""
+    payload = [*load("lista_goods_2024_en"), half_years("2024-12", "2024-06")]
+    add_route("listaSeries", payload)
+    add_route("favoritas", [latest_half_year()])
+
+    wide = client.get_observations([GOODS, APPRAISALS], rango="2024", wide=True)
+    held = wide.loc[wide[APPRAISALS].notna(), "date"]
+    assert held.dt.strftime("%Y-%m-%d").tolist() == ["2024-01-01", "2024-07-01"]
+    assert len(wide) == 4
+    latest = client.latest_frame(APPRAISALS)
+    assert latest["date"].tolist() == [pd.Timestamp("2026-01-01")]
+
+
+@responses.activate
+def test_half_yearly_series_does_not_stop_the_others(client):
+    """This function checks a monthly and a half-yearly series in one call, bounded by ``start``."""
+    serve_half_years(EURIBOR_1Y, answer="lista_euribor_max_en", first=2025)
+    frame = client.get_observations([EURIBOR_1Y, APPRAISALS], start="2025")
+
+    counts = frame["series_code"].value_counts()
+    assert counts[EURIBOR_1Y] == 23
+    assert counts[APPRAISALS] == 3
+    # 2024 is not asked for.
+    assert len(responses.calls) == 5
+
+
+@responses.activate
+def test_metadata_of_a_half_yearly_series(client):
+    """This function checks that a half-yearly series, which has no default range, is asked for by its latest year."""
+    serve_half_years(EURIBOR_1Y, answer="lista_euribor_30m_en")
+    monthly, half = client.get_metadata([EURIBOR_1Y, APPRAISALS])
+
+    assert monthly.n_observations == 335
+    assert half.frequency_name == "half-yearly"
+    assert half.units == "Units"
+    assert (half.first_date, half.last_date) == (
+        dt.date(2024, 7, 1),
+        dt.date(2026, 1, 1),
+    )
+    raw = client.get_series_raw([EURIBOR_1Y, APPRAISALS], rango=None)
+    # The raw answer keeps the service's date.
+    assert raw[1]["fechas"] == ["2026-06-01T09:15:00Z"]
 
 
 @responses.activate

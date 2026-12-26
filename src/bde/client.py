@@ -50,9 +50,11 @@ from bde.exceptions import (
     SeriesNotFoundError,  # For unknown series codes
 )
 from bde.models import (
+    HALF_YEARLY,  # For the frequency the API page does not name
     LatestValue,  # For the latest-value records
     SeriesInfo,  # For the series metadata records
     api_date,  # For reading service timestamps
+    first_day,  # For dating half-years by their first day
 )
 
 if TYPE_CHECKING:
@@ -79,9 +81,9 @@ LANGUAGES = ("en", "es")
 
 #: The period codes ``rango`` accepts besides a four-digit year. Which ones a
 #: series takes depends on its frequency: daily ``3M``, ``12M``, ``36M``;
-#: monthly and quarterly ``30M``, ``60M``, ``MAX``; annual ``60M``, ``MAX``.
-#: :class:`BdEClient` also takes ``MAX`` for daily series (see
-#: :meth:`BdEClient.get_observations`).
+#: monthly and quarterly ``30M``, ``60M``, ``MAX``; annual ``60M``, ``MAX``;
+#: half-yearly none of them, only a year. :class:`BdEClient` also takes ``MAX``
+#: for daily and half-yearly series (see :meth:`BdEClient.get_observations`).
 RANGES = ("3M", "12M", "36M", "30M", "60M", "MAX")
 
 # The BdE publishes no request limit (the API page names none, read
@@ -113,8 +115,16 @@ _log = package_logger("bde")
 # The service's message for an unknown code: "La serie NOPE_XYZ no existe".
 _UNKNOWN_SERIES = re.compile(r"La serie (.+) no existe")
 
-# Pandas period aliases of the non-daily frequencies (dates are period starts).
+# Pandas period aliases of the frequencies that have one, besides daily (dates
+# are period starts; ``first_day`` in ``bde.models`` sees to the half-years).
 _PERIOD_ALIASES = {"M": "M", "Q": "Q", "A": "Y"}
+
+# The frequencies for which the service refuses ``MAX``, and a request without
+# a range. Series of these are asked for by year instead.
+_REFUSED: dict[str | None, tuple[str, ...]] = {
+    "MAX": ("D", HALF_YEARLY),
+    None: (HALF_YEARLY,),
+}
 
 # The status of the service's request-validation errors.
 _VALIDATION_ERROR = 412
@@ -388,7 +398,8 @@ class BdEClient(BaseClient):
 
         Returns:
             Columns ``series_code``, ``description`` (the short description),
-            ``frequency``, ``date``, ``value``, ``symbol`` and ``trend``.
+            ``frequency``, ``date`` (as :meth:`get_observations` dates it),
+            ``value``, ``symbol`` and ``trend``.
         """
         rows = [
             {
@@ -414,6 +425,9 @@ class BdEClient(BaseClient):
 
         One ``listaSeries`` request with the service's default (shortest)
         range, so it stays small; the observations it carries are ignored.
+        The service has no default range for half-yearly series: with one of
+        them in ``codes``, the client also asks for the latest values and for
+        the latest year of each half-yearly series.
 
         Args:
             codes: Series codes (see :meth:`get_latest`).
@@ -425,8 +439,7 @@ class BdEClient(BaseClient):
             SeriesNotFoundError: If any code is unknown to the service.
         """  # ruff: ignore[extraneous-docstring-exception] - raised by _get
         wanted = _normalise_codes(codes)
-        infos = [SeriesInfo.from_dict(item) for item in self._lista(wanted, None)]
-        return _in_order(infos, wanted, lambda s: s.code)
+        return [SeriesInfo.from_dict(item) for item in self._fetch(wanted, None)]
 
     def get_series_raw(
         self, codes: str | Iterable[str], rango: str | int | None = "MAX"
@@ -434,15 +447,17 @@ class BdEClient(BaseClient):
         """
         This method fetches the decoded ``listaSeries`` objects of one or more series.
 
-        For ``rango="MAX"`` the daily series are assembled year by year (the
-        service refuses ``MAX`` for them); their ``fechas`` and ``valores``
-        then hold the whole history, newest first, with the one-day overlap
-        between years left in.
+        For ``rango="MAX"`` the daily and half-yearly series are assembled
+        year by year (the service refuses ``MAX`` for them); their ``fechas``
+        and ``valores`` then hold the whole history, newest first, with the
+        one-day overlap between years of a daily series left in. The dates are
+        the service's: half-years are dated 1 June and 1 December here.
 
         Args:
             codes: Series codes (see :meth:`get_latest`).
             rango: ``MAX`` (default), a period code from :data:`RANGES`, a
-                four-digit year, or ``None`` for the service's default range.
+                four-digit year, or ``None`` for the service's default range
+                (the latest year for half-yearly series, which have none).
 
         Returns:
             The raw objects, in the requested order.
@@ -457,49 +472,54 @@ class BdEClient(BaseClient):
         end_year: int | None = None,
     ) -> list[dict[str, Any]]:
         """
-        This method fetches ``listaSeries`` objects, assembling daily ``MAX`` by year.
+        This method fetches ``listaSeries`` objects, by year where the service refuses the range.
 
-        ``MAX`` is tried for every code at once; only if the service refuses
-        it (a daily series is among them) are the frequencies looked up.
+        The range is tried for every code at once; only if the service
+        refuses it (``MAX`` with a daily or half-yearly series among them, no
+        range with a half-yearly one) are the frequencies looked up.
 
         Args:
             codes: Normalised series codes.
             rango: Normalised range.
-            start_year: First year a daily ``MAX`` fetch needs, if bounded.
-            end_year: Last year a daily ``MAX`` fetch needs, if bounded.
+            start_year: First year a ``MAX`` fetch by year needs, if bounded.
+            end_year: Last year a ``MAX`` fetch by year needs, if bounded.
 
         Returns:
             One object per series, in the order of ``codes``.
 
         Raises:
             BdEHTTPError: If the service refuses the request for another
-                reason than a daily series' ``MAX``.
+                reason than the ones above.
         """
-        if rango != "MAX":
+        if rango not in _REFUSED:
             return _in_order(self._lista(codes, rango), codes, _code_of)
         try:
             return _in_order(self._lista(codes, rango), codes, _code_of)
         except BdEHTTPError as exc:
-            # The service refuses MAX for daily series ("El rango MAX no es
-            # correcto"); anything else is a real error.
+            # "El rango MAX no es correcto", or "El rango -1 no es correcto"
+            # without a range; anything else is a real error.
             if (
                 exc.status_code != _VALIDATION_ERROR
                 or "rango" not in exc.detail.lower()
             ):
                 raise
         # The latest-value request (one call for every code) tells which
-        # series are daily.
+        # series the service refuses the range for.
         latest = {v.code: v for v in self.get_latest(codes)}
-        daily = [c for c in codes if latest[c].frequency == "D"]
-        others = [c for c in codes if c not in daily]
-        payloads: list[dict[str, Any]] = self._lista(others, "MAX") if others else []
-        payloads.extend(
-            self._daily_history(c, latest[c].date.year, start_year, end_year)
-            for c in daily
-        )
+        by_year = [c for c in codes if latest[c].frequency in _REFUSED[rango]]
+        others = [c for c in codes if c not in by_year]
+        payloads: list[dict[str, Any]] = self._lista(others, rango) if others else []
+        for code in by_year:
+            last_year = latest[code].date.year
+            if rango is None:
+                payloads.extend(self._lista([code], str(last_year)))
+            else:
+                payloads.append(
+                    self._history_by_year(code, last_year, start_year, end_year)
+                )
         return _in_order(payloads, codes, _code_of)
 
-    def _daily_history(
+    def _history_by_year(
         self,
         code: str,
         last_year: int,
@@ -507,15 +527,15 @@ class BdEClient(BaseClient):
         end_year: int | None,
     ) -> dict[str, Any]:
         """
-        This method assembles a daily series' history from one request per year.
+        This method assembles a daily or half-yearly series' history from one request per year.
 
         The latest year is fetched first: its answer names the first period
-        (``fechaInicio``), which bounds the loop. Each yearly answer also holds
-        the last business day of the year before; the frame builder drops
-        those duplicates.
+        (``fechaInicio``), which bounds the loop. Each yearly answer of a
+        daily series also holds the last business day of the year before; the
+        frame builder drops those duplicates.
 
         Args:
-            code: The daily series code.
+            code: The series code.
             last_year: Year of the series' latest value.
             start_year: First year needed, or ``None`` for the series' start.
             end_year: Last year needed, or ``None`` for the latest year.
@@ -534,9 +554,7 @@ class BdEClient(BaseClient):
             part = self._lista([code], str(year))[0]
             dates.extend(part.get("fechas") or [])
             values.extend(part.get("valores") or [])
-        _log.debug(
-            "Series %s: %d daily rows from %d to %d", code, len(dates), low, last_year
-        )
+        _log.debug("Series %s: %d rows from %d to %d", code, len(dates), low, last_year)
         return {**newest, "fechas": dates, "valores": values}
 
     # -- observations ------------------------------------------------------
@@ -580,19 +598,21 @@ class BdEClient(BaseClient):
 
         The default ``rango="MAX"`` asks for the full history: one request
         for all the series. The service refuses ``MAX`` when any of them is
-        daily; the client then asks for the latest values (one request) to
-        learn the frequencies, fetches the other series with ``MAX`` in one
-        request, and each daily series one year per request (only the years
-        between ``start`` and ``end`` when given).
+        daily or half-yearly; the client then asks for the latest values (one
+        request) to learn the frequencies, fetches the other series with
+        ``MAX`` in one request, and each daily or half-yearly series one year
+        per request (only the years between ``start`` and ``end`` when given).
 
         Args:
             codes: A series code, a comma-separated string of codes, or an
                 iterable of codes.
             rango: ``"MAX"`` (default), a period code (``"3M"``, ``"12M"``,
-                ``"36M"`` for daily series; ``"30M"``, ``"60M"`` for the
-                others), a four-digit year, or ``None`` for the service's
-                default (the shortest range for the frequency). The service
-                rejects a code that does not suit a series' frequency.
+                ``"36M"`` for daily series; ``"30M"``, ``"60M"`` for monthly
+                and quarterly ones, ``"60M"`` for annual ones), a four-digit
+                year, or ``None`` for the service's default (the shortest
+                range for the frequency; the latest year for half-yearly
+                series, which have none). The service rejects a code that
+                does not suit a series' frequency.
             start: Keep observations on or after this date or period
                 (``"2020"``, ``"2020-Q2"``, ``"2020-06"``, ``"2020-06-15"``).
             end: Keep observations up to this date or period; a period covers
@@ -604,7 +624,9 @@ class BdEClient(BaseClient):
 
         Returns:
             The tidy long shape: ``date`` (``datetime64[ns]``, the day for
-            daily series and the first day of the period otherwise),
+            daily series and the first day of the period otherwise; the
+            service dates half-years 1 June and 1 December, here they are
+            1 January and 1 July, on the rows of the first and third quarter),
             ``series_code``, ``description``, ``value`` (``float64``, NaN where
             the service has no value) and ``unit`` (the series' "Units"
             metadata, or its symbol when that is missing), sorted by series
@@ -747,7 +769,11 @@ class BdEClient(BaseClient):
 
         Returns:
             Only the new rows, in the tidy shape.
-        """
+
+        Raises:
+            ValueError: If ``existing`` dates half-years 1 June and 1 December
+                (see :meth:`update_csv`).
+        """  # ruff: ignore[extraneous-docstring-exception] - raised by the helpers
         existing_df = _load_existing(existing)
         return self._fetch_after(existing_df, codes, lookback_days=None)
 
@@ -785,7 +811,10 @@ class BdEClient(BaseClient):
             The rows newly added or revised (empty when the file was current).
 
         Raises:
-            ValueError: If ``lookback_days`` is negative.
+            ValueError: If ``lookback_days`` is negative, or the file dates
+                the half-years of a series 1 June and 1 December, as files
+                written by version 0.2.0 or earlier with a year as ``rango``
+                do. Delete those rows, or take five months off their dates.
         """
         if lookback_days < 0:
             msg = f"lookback_days must be zero or more, got {lookback_days!r}"
@@ -861,11 +890,13 @@ class BdEClient(BaseClient):
             last_seen = {str(code): pd.Timestamp(ts) for code, ts in maxima.items()}
         window = pd.Timedelta(days=lookback_days or 0)
 
-        start: str | None = None
+        start_year: int | None = None
         if wanted and all(c in last_seen for c in wanted):
-            earliest = min(last_seen[c] for c in wanted) - window
-            start = earliest.date().isoformat()
-        fresh = self.get_observations(wanted, start=start)
+            start_year = (min(last_seen[c] for c in wanted) - window).year
+        payloads = self._fetch(wanted, "MAX", start_year=start_year)
+        _refuse_old_half_years(existing_df, payloads)
+        fresh = _to_tidy(payloads)
+        _log.info("Fetched %d observations for %d series", len(fresh), len(wanted))
 
         if not fresh.empty and last_seen:
             cutoff = pd.to_datetime(fresh["series_code"].astype(str).map(last_seen))
@@ -1079,6 +1110,37 @@ def _filter_dates(
     return frame[mask].reset_index(drop=True)
 
 
+def _refuse_old_half_years(
+    stored: pd.DataFrame, payloads: list[dict[str, Any]]
+) -> None:
+    """
+    This function refuses stored half-years dated by their last month.
+
+    Up to version 0.2.0 the client passed on the service's dates, 1 June and
+    1 December. New rows, dated 1 January and 1 July, would stand beside them
+    as if they were other periods.
+
+    Args:
+        stored: The stored rows, in the tidy shape.
+        payloads: The fetched ``listaSeries`` objects, which name the
+            frequencies.
+
+    Raises:
+        ValueError: If a half-yearly series has stored rows of June or December.
+    """
+    half = [_code_of(p) for p in payloads if p.get("codFrecuencia") == HALF_YEARLY]
+    rows = stored[stored["series_code"].isin(half)]
+    old = rows.loc[rows["date"].dt.month.isin([6, 12]), "series_code"].unique()
+    if len(old):
+        msg = (
+            f"The stored rows of {', '.join(old)} date half-years 1 June and "
+            "1 December, as versions up to 0.2.0 did; they are now dated 1 January "
+            "and 1 July. Delete these rows (or the file) and fetch the series again "
+            "by its code, or take five months off their dates."
+        )
+        raise ValueError(msg)
+
+
 def _period_dates(dates: list[str], frequency: str) -> pd.Series:
     """
     This function turns service timestamps into the tidy ``date`` of their frequency.
@@ -1091,7 +1153,9 @@ def _period_dates(dates: list[str], frequency: str) -> pd.Series:
         The dates (``datetime64[ns]``): the day for daily series and the
         first day of the period otherwise.
     """
-    days = pd.to_datetime(pd.Series([api_date(d) for d in dates], dtype="object"))
+    days = pd.to_datetime(
+        pd.Series([first_day(d, frequency) for d in dates], dtype="object")
+    )
     alias = _PERIOD_ALIASES.get(frequency)
     if alias is None or days.empty:
         return days.astype("datetime64[ns]")

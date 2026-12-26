@@ -9,10 +9,12 @@ import responses  # For mocking the service
 from wrapkit.incremental import SchemaChangeError  # For the column-change error
 
 from tests.conftest import (
+    APPRAISALS,  # For the half-yearly code
     EURIBOR_1Y,  # For the one-year Euribor code
     GOODS,  # For the goods-trade code
     add_route,  # For registering a recorded answer
     load,  # For loading a recorded answer
+    serve_half_years,  # For the service's answers for a half-yearly series
 )
 
 # --------------------------------------------------------------------------- #
@@ -215,6 +217,54 @@ def test_update_csv_on_empty_file(client, tmp_path):
     _serve_max()
 
     assert len(client.update_csv(path, EURIBOR_1Y)) == 335
+
+
+@responses.activate
+def test_update_csv_with_a_half_yearly_series(client, tmp_path):
+    """This function checks that a half-yearly series is written with the monthly one, and continued."""
+    path = tmp_path / "rates.csv"
+    serve_half_years(EURIBOR_1Y, answer=_drop_latest(2))
+    assert len(client.update_csv(path, [EURIBOR_1Y, APPRAISALS])) == 333 + 4
+    stored = pd.read_csv(path)
+    assert stored.loc[stored["series_code"] == APPRAISALS, "date"].tolist() == [
+        "2024-07-01",
+        "2025-01-01",
+        "2025-07-01",
+        "2026-01-01",
+    ]
+    responses.reset()
+    serve_half_years(EURIBOR_1Y, answer="lista_euribor_max_en")
+
+    # The file lists the half-yearly series last, as serve_half_years does.
+    assert len(client.update_csv(path)) == 2
+    assert client.update_csv(path).empty
+
+
+@responses.activate
+def test_old_half_year_dates_are_refused(client, tmp_path):
+    """This function checks that a file with half-years dated June and December is not continued beside them."""
+    serve_half_years()
+    path = tmp_path / "appraisals.csv"
+    path.write_text(
+        "date,series_code,description,value,unit\n"
+        f"2025-06-01,{APPRAISALS},Appraisals,20256.0,Units\n"
+        f"2025-12-01,{APPRAISALS},Appraisals,202512.0,Units\n",
+        encoding="utf-8",
+    )
+    written = path.read_bytes()
+
+    for refresh in (client.update_csv, client.new_observations):
+        with pytest.raises(ValueError, match=f"{APPRAISALS} date half-years 1 June"):
+            refresh(path)
+    assert path.read_bytes() == written
+
+    # The way out that the message names: five months off the stored dates.
+    stored = pd.read_csv(path, parse_dates=["date"])
+    stored["date"] -= pd.DateOffset(months=5)
+    stored.to_csv(path, index=False)
+    changed = client.update_csv(path, lookback_days=0)
+    assert changed["date"].tolist() == [pd.Timestamp("2026-01-01")]
+    assert pd.read_csv(path)["value"].tolist() == [20256, 202512, 20266]
 
 
 def test_existing_needs_tidy_columns(client, tmp_path):

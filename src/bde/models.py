@@ -15,8 +15,17 @@ import re  # For the link pattern in the metadata
 from dataclasses import dataclass, field  # For the frozen records
 from typing import Any  # For the raw JSON payloads
 
+# ``codFrecuencia`` of the half-yearly series, which the API page does not name.
+HALF_YEARLY = "S"
+
 # Frequency codes of ``codFrecuencia`` and their names.
-FREQUENCIES = {"D": "daily", "M": "monthly", "Q": "quarterly", "A": "annual"}
+FREQUENCIES = {
+    "D": "daily",
+    "M": "monthly",
+    "Q": "quarterly",
+    HALF_YEARLY: "half-yearly",
+    "A": "annual",
+}
 
 # ``informacion`` titles (English and Spanish) of the fields surfaced as
 # attributes of :class:`SeriesInfo`.
@@ -35,7 +44,7 @@ def api_date(value: str) -> dt.date:
     Every timestamp carries the same morning time of day (09:15 or 08:15 UTC,
     depending on daylight saving), so the calendar date is the leading
     ``YYYY-MM-DD``. For monthly, quarterly and annual series it is already the
-    first day of the period.
+    first day of the period; for half-yearly ones see :func:`first_day`.
 
     Args:
         value: The timestamp text.
@@ -51,6 +60,30 @@ def api_date(value: str) -> dt.date:
     except ValueError as exc:
         msg = f"Unexpected date in BdE response: {value!r}"
         raise ValueError(msg) from exc
+
+
+def first_day(value: str, frequency: str) -> dt.date:
+    """
+    This function reads a service timestamp as the first day of its period.
+
+    The service dates months, quarters and years by their first day, but
+    half-years by the first day of their last month: 1 June and 1 December.
+    These become 1 January and 1 July, the dates of the first and the third
+    quarter.
+
+    Args:
+        value: The timestamp text.
+        frequency: The series' ``codFrecuencia``.
+
+    Returns:
+        The first day of the half-year for a half-yearly series, the calendar
+        date of ``value`` for every other.
+    """
+    day = api_date(value)
+    if frequency != HALF_YEARLY:
+        return day
+    # Six months to a half: June still belongs to the first one.
+    return dt.date(day.year, 1 if day.month <= 6 else 7, 1)  # ruff: ignore[magic-value-comparison] - explained above
 
 
 def _text(value: object) -> str:
@@ -124,15 +157,16 @@ class LatestValue:
         """
         value = data.get("valor")
         decimals = data.get("decimales")
+        frequency = str(data.get("codFrecuencia", ""))
         return cls(
             code=str(data["serie"]),
             short_description=_text(data.get("descripcionCorta")),
-            frequency=str(data.get("codFrecuencia", "")),
+            frequency=frequency,
             decimals=int(decimals) if decimals is not None else None,
             symbol=_text(data.get("simbolo")),
             # "+" (up), "-" (down) or "=" (unchanged) on the previous period.
             trend=str(data.get("tendencia", "")),
-            date=api_date(data["fechaValor"]),
+            date=first_day(data["fechaValor"], frequency),
             value=float(value) if value is not None else None,
             raw=data,
         )
@@ -182,18 +216,19 @@ class SeriesInfo:
             links.extend(_HREF.findall(text))
         decimals = data.get("decimales")
         first, last = data.get("fechaInicio"), data.get("fechaFin")
+        frequency = str(data.get("codFrecuencia", ""))
         return cls(
             code=str(data["serie"]),
             description=_text(data.get("descripcion")),
             short_description=_text(data.get("descripcionCorta")),
-            frequency=str(data.get("codFrecuencia", "")),
+            frequency=frequency,
             decimals=int(decimals) if decimals is not None else None,
             symbol=_text(data.get("simbolo")),
             units=_lookup(info, _UNITS_TITLES),
             source=_lookup(info, _SOURCE_TITLES),
             n_observations=_count(_lookup(info, _COUNT_TITLES)),
-            first_date=api_date(first) if first else None,
-            last_date=api_date(last) if last else None,
+            first_date=first_day(first, frequency) if first else None,
+            last_date=first_day(last, frequency) if last else None,
             info=info,
             links=tuple(links),
             raw=data,

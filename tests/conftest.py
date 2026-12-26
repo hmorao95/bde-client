@@ -41,6 +41,7 @@ EURIBOR_3M = "D_DNBAD172"
 GOODS = "DEEQ.N.ES.W1.S1.S1.T.B.G._Z._Z._Z.EUR._T._X.N.ALL"
 DEBT = "DTNPDE2010_P0000P_PS_APU"
 DEFICIT = "DTNSEC2010_S0000P_APU_SUMAMOVIL"
+APPRAISALS = "D_UST71240015"
 
 _CACHE: dict[str, Any] = {}
 
@@ -106,6 +107,80 @@ def lista(series: str, rango: str | None = None, idioma: str = "en") -> dict[str
     if rango is not None:
         query["rango"] = rango
     return query
+
+
+def half_years(*dates: str) -> dict[str, Any]:
+    """
+    This function returns one half-yearly ``listaSeries`` object with made-up values.
+
+    The service dates a half-year by the first day of its last month, June or
+    December.
+
+    Args:
+        *dates: The months to answer with, newest first (``"2025-12"``). The
+            series itself runs from December 2024 to June 2026.
+
+    Returns:
+        The object; the value of June 2025 is 20256.
+    """
+    return {
+        "serie": APPRAISALS,
+        "descripcion": "Appraisals",
+        "descripcionCorta": "Appraisals",
+        "codFrecuencia": "S",
+        "decimales": 0,
+        "simbolo": "Units",
+        "informacion": [{"titulo": "Units", "descripcion": "Units"}],
+        "fechaInicio": "2024-12-01T09:15:00Z",
+        "fechaFin": "2026-06-01T08:15:00Z",
+        "fechas": [f"{d}-01T09:15:00Z" for d in dates],
+        "valores": [int(f"{d[:4]}{int(d[5:])}") for d in dates],
+    }
+
+
+def serve_half_years(*others: str, answer: Any = None, first: int = 2024) -> None:
+    """
+    This function answers for the half-yearly series as the service does.
+
+    ``MAX`` and a request without a range are refused with HTTP 412; the
+    latest values name the frequency; one year is answered per request.
+
+    Args:
+        *others: Monthly or quarterly codes asked for in the same call.
+        answer: Their ``listaSeries`` answer (or a fixture name).
+        first: The first year that is served.
+    """
+    codes = ",".join([*others, APPRAISALS])
+    for rango, name in (("MAX", "MAX"), (None, "-1")):
+        refusal = {"errNum": 412, "errMsgDebug": f"El rango {name} no es correcto"}
+        add_route("listaSeries", refusal, params=lista(codes, rango), status=412)
+        if others:
+            add_route("listaSeries", answer, params=lista(",".join(others), rango))
+    latest = [load("favoritas_en")[0] | {"serie": code} for code in others]
+    half = latest_half_year()
+    add_route("favoritas", [*latest, half], params={"idioma": "en", "series": codes})
+    years = {
+        2024: ["2024-12"],
+        2025: ["2025-12", "2025-06"],
+        2026: ["2026-06"],
+    }
+    for year in range(first, 2027):
+        params = lista(APPRAISALS, str(year))
+        add_route("listaSeries", [half_years(*years[year])], params=params)
+
+
+def latest_half_year() -> dict[str, Any]:
+    """This function returns the ``favoritas`` entry of the half-yearly series."""
+    return {
+        "serie": APPRAISALS,
+        "descripcionCorta": "Appraisals",
+        "codFrecuencia": "S",
+        "decimales": 0,
+        "simbolo": "Units",
+        "tendencia": "+",
+        "fechaValor": "2026-06-01T08:15:00Z",
+        "valor": 20266,
+    }
 
 
 @pytest.fixture
