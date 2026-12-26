@@ -90,7 +90,8 @@ recognise them.
   `df.groupby("series_code")[["description", "unit"]].nunique()` shows. Every
   value is right. The next `update_csv()` of the series puts the file in line. A
   daily series refreshed long ago can still show two afterwards: run
-  `update_csv()` once with `lookback_days=36500`.
+  `update_csv()` once with `lookback_days=36500`. Compute again what you derived
+  from the order of the rows, such as growth rates.
 - **Exports with exchanged bounds, or a `start` after the last observation**:
   they hold only the header.
 - **Exports with a bound such as `01/11/2026`, `26-11-01` or `Nov 26`, or, on
