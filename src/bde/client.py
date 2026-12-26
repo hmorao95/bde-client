@@ -122,7 +122,8 @@ _PERIOD_ALIASES = {"M": "M", "Q": "Q", "A": "Y"}
 
 # A date with the year last, and what follows it: 25/12/2026, 01-11-2026 10:00.
 _YEAR_LAST = re.compile(r"^\s*(\d{1,2})[-/. ](\d{1,2})[-/. ](\d{4})(?!\d)(.*)$")
-_FOUR_DIGITS = re.compile(r"\d{4}")
+# A year of four digits, alone or in 202611 and 20261101 (but not 011126).
+_YEAR = re.compile(r"(?<!\d)(?:\d{4}|(?:19|20)\d{4}|\d{8})(?!\d)")
 _MONTHS = 12
 
 # What identifies a stored row, and the order of the rows in a stored file.
@@ -685,8 +686,8 @@ class BdEClient(BaseClient):
         """
         This method fetches observations and writes them to a CSV file.
 
-        When there are none, an existing file is not replaced by an empty
-        table: a ``ValueError`` is raised instead.
+        When there are none, the file holds only the column names and a
+        warning is logged.
 
         Args:
             path: Destination CSV path.
@@ -720,8 +721,8 @@ class BdEClient(BaseClient):
         """
         This method fetches observations and writes them to an Excel workbook (sheet ``data``).
 
-        When there are none, an existing file is not replaced by an empty
-        table: a ``ValueError`` is raised instead.
+        When there are none, the file holds only the column names and a
+        warning is logged.
 
         Args:
             path: Destination ``.xlsx`` path.
@@ -755,8 +756,8 @@ class BdEClient(BaseClient):
         """
         This method fetches observations and writes them to a Parquet file.
 
-        When there are none, an existing file is not replaced by an empty
-        table: a ``ValueError`` is raised instead.
+        When there are none, the file holds only the column names and a
+        warning is logged.
 
         Args:
             path: Destination ``.parquet`` path.
@@ -1052,9 +1053,11 @@ def _write(
     frame: pd.DataFrame, path: str | Path, kind: Literal["csv", "excel", "parquet"]
 ) -> Path:
     """
-    This function writes a table, but not an empty one over an existing file.
+    This function writes a table, with a warning in the log when it has no rows.
 
     ``start`` can lie after the last observation, which only the answer tells.
+    The file is written anew then too, so that it never keeps older rows that
+    do not belong to the bounds.
 
     Args:
         frame: The rows to write.
@@ -1063,17 +1066,9 @@ def _write(
 
     Returns:
         The path written.
-
-    Raises:
-        ValueError: If there are no rows and the destination has content.
     """
-    target = Path(path)
-    if frame.empty and target.is_file() and target.stat().st_size:
-        msg = (
-            f"No observations were found; {target} is left as it is. Delete it "
-            "first if an empty table is wanted."
-        )
-        raise ValueError(msg)
+    if frame.empty:
+        _log.warning("No observations found: %s holds only the column names", path)
     return write_frame(frame, path, kind)
 
 
@@ -1132,7 +1127,7 @@ def _date_label(value: object) -> str:
     This function checks that a bound has one reading, and returns it as text.
 
     A slip here would go unseen: pandas reads ``01/11/2026`` as 11 January,
-    and ``Nov 26`` as November of the year 1.
+    ``Nov 26`` as November of the year 1, and ``2026,10`` as January.
 
     Args:
         value: The bound: text, or a date or timestamp object.
@@ -1141,8 +1136,8 @@ def _date_label(value: object) -> str:
         The text; a date with the day or the month first as ``YYYY-MM-DD``.
 
     Raises:
-        ValueError: If the bound has two readings, has no four-digit year, or
-            is a decimal number.
+        ValueError: If the bound has two readings, has no four-digit year, is
+            a decimal number or holds a comma between two numbers.
     """
     forms = "Write a date as 2026-11-01, a period as 2026-11, 2026-Q4 or 2026."
     label = str(value)
@@ -1150,7 +1145,10 @@ def _date_label(value: object) -> str:
         # 2026.10 is the number 2026.1: October cannot be told from January.
         msg = f"A bound cannot be a decimal number, got {label}. {forms}"
         raise ValueError(msg)  # ruff: ignore[type-check-without-type-error] - like every other bad bound
-    if any(c.isdigit() for c in label) and not _FOUR_DIGITS.search(label):
+    if re.search(r"\d,\d", label):
+        msg = f"A comma stands between two numbers in {label!r}. {forms}"
+        raise ValueError(msg)
+    if any(c.isdigit() for c in label) and not _YEAR.search(label):
         msg = f"No four-digit year in {label!r}. {forms}"
         raise ValueError(msg)
     if (match := _YEAR_LAST.match(label)) is None:
@@ -1265,7 +1263,8 @@ def _relabelled(
     # One group per series and stored text, compared on the common dates.
     groups = [rows["series_code"], old["description"], old["unit"]]
     now = rows[_KEY].merge(fetched, on=_KEY, how="left")["value"].set_axis(rows.index)
-    known = differ & rows["value"].notna() & now.notna()
+    # A zero is the same in every unit, so it says nothing about the others.
+    known = differ & rows["value"].notna() & now.notna() & (now != 0)
     close = (rows["value"] - now).abs() <= _SAME_VALUE * now.abs()
     # The BdE may have revised some values since; half of them settle it.
     share = close.where(known).astype("float64").groupby(groups).transform("mean")
@@ -1282,9 +1281,10 @@ def _relabelled(
     kept = rows.loc[differ & ~same & latest, "series_code"].unique()
     if len(kept):
         _log.warning(
-            "The description or unit of %s changed together with the values: the "
-            "rows in %s from before the look-back window keep the old ones. Run "
-            "update_csv once with lookback_days=%d to replace them",
+            "The description or unit of %s changed, and the values do not show "
+            "that the unit is still the same: the rows in %s from before the "
+            "look-back window keep the old ones. Run update_csv once with "
+            "lookback_days=%d to replace them",
             ", ".join(kept),
             path,
             _WHOLE_HISTORY,

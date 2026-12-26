@@ -78,18 +78,9 @@ def test_to_parquet(client, tmp_path):
 
 
 @responses.activate
-@pytest.mark.parametrize(
-    ("bounds", "message"),
-    [
-        ({"start": "2026-11", "end": "2026-01"}, "start"),
-        ({"start": "2030"}, "is left as it is"),
-    ],
-)
 @pytest.mark.parametrize("name", ["rates.csv", "rates.xlsx", "rates.parquet"])
-def test_a_file_is_not_replaced_by_an_empty_table(
-    client, tmp_path, name, bounds, message
-):
-    """This function checks that bounds without observations leave an existing file as it was."""
+def test_exchanged_bounds_leave_the_file(client, tmp_path, name):
+    """This function checks that a ``start`` after the ``end`` leaves an existing file as it was."""
     _serve_max()
     path = tmp_path / name
     write = {
@@ -100,21 +91,25 @@ def test_a_file_is_not_replaced_by_an_empty_table(
     write(path, EURIBOR_1Y)
     written = path.read_bytes()
 
-    with pytest.raises(ValueError, match=message):
-        write(path, EURIBOR_1Y, **bounds)
+    with pytest.raises(ValueError, match="is after end"):
+        write(path, EURIBOR_1Y, start="2026-11", end="2026-01")
     assert path.read_bytes() == written
 
 
 @responses.activate
-def test_an_empty_table_can_still_be_a_new_file(client, tmp_path):
-    """This function checks that a first export without observations writes the header, as before."""
+def test_an_export_without_observations_writes_the_header(client, tmp_path, caplog):
+    """This function checks that an export repeated after a series has ended goes on, with a warning."""
     _serve_max()
     path = tmp_path / "rates.csv"
+    client.to_csv(path, EURIBOR_1Y)
 
-    assert client.to_csv(path, EURIBOR_1Y, start="2030") == 0
-    assert path.read_text(encoding="utf-8").split() == [
-        "date,series_code,description,value,unit"
-    ]
+    for _ in range(2):
+        caplog.clear()
+        assert client.to_csv(path, EURIBOR_1Y, start="2030") == 0
+        assert path.read_text(encoding="utf-8").split() == [
+            "date,series_code,description,value,unit"
+        ]
+        assert "No observations found" in caplog.text
 
 
 def _serve_max(payload=None):
@@ -326,6 +321,26 @@ def test_update_csv_keeps_the_unit_of_other_values(client, tmp_path, caplog):
     # The way out that the message names.
     assert len(client.update_csv(path, lookback_days=36500)) == 310
     assert pd.read_csv(path)["unit"].unique().tolist() == ["2020=100"]
+
+
+@responses.activate
+def test_zeros_do_not_show_that_the_unit_is_the_same(client, tmp_path):
+    """This function checks that many zeros, equal in every unit, do not put a new unit on old values."""
+    path = tmp_path / "loans.csv"
+    old = _other_texts("Loans", "Thousands")
+    old[0]["valores"] = [0.0] * 200 + [5000.0] * 135
+    _serve_max(old)
+    client.update_csv(path, EURIBOR_1Y)
+    responses.reset()
+    new = _other_texts("Loans", "Millions")
+    new[0]["valores"] = [0.0] * 200 + [5.0] * 135
+    _serve_max(new)
+
+    client.update_csv(path)
+    stored = pd.read_csv(path)
+    assert stored.loc[stored["value"] == 5000, "unit"].unique().tolist() == [
+        "Thousands"
+    ]
 
 
 @responses.activate
