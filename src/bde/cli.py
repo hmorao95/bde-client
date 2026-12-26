@@ -54,6 +54,7 @@ from bde.client import (
 from bde.exceptions import BdEError  # For the package error printed as one line
 
 if TYPE_CHECKING:
+    import pandas as pd  # For the type of the printed frames
     from wrapkit.cache import CacheDir  # For the type of the cache folder option
 
 # The package logger (the client logs to it); the CLI attaches its handlers here.
@@ -112,6 +113,25 @@ def _as_typed(text: str) -> str | None:
         if len(text) > 1 and text.startswith(quote) and text.endswith(quote):
             return text[1:-1]
     return None if text == "None" else text
+
+
+def _csv_text(frame: pd.DataFrame) -> str:
+    """
+    This function renders a frame as CSV text for Fire to print.
+
+    pandas ends its lines the way the system does, and so does ``print``. On
+    Windows each row then ended in two carriage returns and a line feed, which
+    many programs show as an empty line after every row of redirected output.
+    Fire ends the last line.
+
+    Args:
+        frame: The rows to print.
+
+    Returns:
+        The CSV text, with a line feed between the lines and none at the end.
+    """
+    text = frame.to_csv(index=False, date_format="%Y-%m-%d", lineterminator="\n")
+    return text.removesuffix("\n")
 
 
 def _register_parsers() -> None:
@@ -223,7 +243,7 @@ class BdECLI:
         """
         with self._client() as client:
             frame = client.latest_frame(_codes(codes))
-        return frame.to_csv(index=False, date_format="%Y-%m-%d")
+        return _csv_text(frame)
 
     def metadata(self, *codes: str) -> dict[str, str]:
         """
@@ -276,7 +296,7 @@ class BdECLI:
                 end=end,
                 wide=wide,
             )
-        return frame.to_csv(index=False, date_format="%Y-%m-%d")
+        return _csv_text(frame)
 
     def to_csv(
         self,
@@ -418,7 +438,7 @@ class BdECLI:
         wanted = _codes(codes) or None
         with self._client() as client:
             new_rows = client.new_observations(existing, wanted)
-        return new_rows.to_csv(index=False, date_format="%Y-%m-%d")
+        return _csv_text(new_rows)
 
 
 def main(argv: list[str] | None = None) -> Any:

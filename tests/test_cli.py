@@ -91,6 +91,24 @@ def test_latest(capsys):
 
 
 @responses.activate
+def test_printed_csv_has_one_line_end_per_row(tmp_path, capsys):
+    """This function checks that redirected output has no empty lines, on Windows either."""
+    add_route("listaSeries", "lista_euribor_max_en")
+    add_route("favoritas", "favoritas_en")
+    missing = str(tmp_path / "missing.csv")
+    for command in (
+        ["latest", EURIBOR_1Y, EURIBOR_3M],
+        ["observations", EURIBOR_1Y],
+        ["new-observations", missing, EURIBOR_1Y],
+    ):
+        main(command)
+        printed = capsys.readouterr().out
+        assert "\r" not in printed
+        assert printed.endswith("\n")
+        assert "" not in printed.removesuffix("\n").split("\n")
+
+
+@responses.activate
 def test_comma_separated_codes():
     """This function checks that ``A,B`` (one Fire tuple) asks for both codes."""
     add_route(
